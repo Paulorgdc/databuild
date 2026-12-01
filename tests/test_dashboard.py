@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 
 from dashboard.build import build
-from dashboard.model import MEASURES, MONEY, RELATIONSHIPS, TABLES
+from dashboard.model import (ALL_MEASURES, CALCULATED_COLUMNS, DETAIL_MEASURES, INSTRUCAO, MEASURES, MONEY,
+                             RELATIONSHIPS, SELECAO, TABLES)
 from dashboard.reconcile import COUNT_COLUMNS, dax_query
 from dashboard.report import NAVIGATION, PAGES, ident
 
@@ -43,7 +44,7 @@ class DashboardTest(unittest.TestCase):
             visuals = [self.read(v) for v in folder.glob("visuals/*/visual.json")]
             types = {v["visual"]["visualType"] for v in visuals}
             self.assertTrue({"actionButton", "tableEx"}.issubset(types))
-            self.assertEqual("slicer" in types, key != "detail")
+            self.assertIn("slicer", types)
             destinations = {
                 v["visual"]["visualContainerObjects"]["visualLink"][0]["properties"]
                 ["navigationSection"]["expr"]["Literal"]["Value"].strip("'")
@@ -62,7 +63,9 @@ class DashboardTest(unittest.TestCase):
                     for binding in role["projections"]:
                         (kind, expr), = binding["field"].items()
                         table = expr["Expression"]["SourceRef"]["Entity"]
-                        available = MEASURES[table] if kind == "Measure" else TABLES[table][1]
+                        calculated = {n for n, _ in CALCULATED_COLUMNS.get(table, ())}
+                        available = ALL_MEASURES[table] if kind == "Measure" else (
+                            {"Ocorrência"} if table == SELECAO else {*TABLES[table][1], *calculated})
                         self.assertIn(expr["Property"], available)
 
     def test_drillthrough_targets_the_same_occurrence_column_as_the_register(self):
@@ -79,13 +82,50 @@ class DashboardTest(unittest.TestCase):
         target_filter, = detail["filterConfig"]["filters"]
         self.assertEqual(parameter["boundFilter"], target_filter["name"])
         self.assertEqual(parameter["fieldExpr"], target_filter["field"])
-        self.assertEqual(target_filter["field"]["Column"]["Property"], "Localização")
+        self.assertEqual(target_filter["field"]["Column"]["Property"], "Ocorrência")
         self.assertIn(target_filter["field"], fields)
+
+    def test_detail_shows_only_the_selected_occurrence(self):
+        detail = self.report / "pages" / ident("detail") / "visuals"
+        visuals = [self.read(v) for v in detail.glob("*/visual.json")]
+        selector, = [v for v in visuals if v["visual"]["visualType"] == "slicer"]
+        objects = selector["visual"]["objects"]
+        self.assertEqual(objects["selection"][0]["properties"]["singleSelect"], {"expr": {"Literal": {"Value": "true"}}})
+        self.assertEqual(objects["general"][0]["properties"]["selfFilterEnabled"], {"expr": {"Literal": {"Value": "true"}}})
+        back = self.read(detail / ident("detail/nav-findings") / "visual.json")["position"]
+        self.assertGreaterEqual(selector["position"]["x"], back["x"] + back["width"])
+        self.assertEqual(selector["position"]["y"], back["y"])
+        for visual in visuals:
+            if visual["visual"]["visualType"] != "tableEx":
+                continue
+            for role in visual["visual"]["query"]["queryState"].values():
+                for binding in role["projections"]:
+                    (kind, expr), = binding["field"].items()
+                    self.assertEqual((kind, expr["Expression"]["SourceRef"]["Entity"]), ("Measure", SELECAO))
+        text = (self.model / "tables" / f"{SELECAO}.tmdl").read_text(encoding="utf-8")
+        self.assertIn(INSTRUCAO, text)
+        for name in DETAIL_MEASURES[SELECAO]:
+            self.assertIn(f"measure '{name}'", text)
+        self.assertIn("partition 'Seleção de ocorrência' = calculated", text)
+        self.assertNotIn("Seleção de ocorrência", (self.model / "relationships.tmdl").read_text(encoding="utf-8"))
+
+    def test_official_totals_are_separate_from_service_sums(self):
+        finance = self.report / "pages" / ident("finance") / "visuals"
+        measures = set()
+        for path in finance.glob("*/visual.json"):
+            visual = self.read(path)["visual"]
+            for role in visual.get("query", {}).get("queryState", {}).values():
+                measures.update(p["field"]["Measure"]["Property"] for p in role["projections"] if "Measure" in p["field"])
+        for name in ("Medido oficial", "Total medido recalculado", "Diferença do total medido",
+                     "Acumulado oficial no corte", "Acumulado recalculado no corte", "Diferença do acumulado no corte"):
+            self.assertIn(name, measures)
+        for name in ("Total medido recalculado", "Acumulado recalculado no corte"):
+            self.assertIn("REMOVEFILTERS('Item')", MEASURES["Valores"][name][0])
 
     def test_financial_display_and_distinct_chart_series(self):
         money = [(table, name) for table, measures in MEASURES.items()
                  for name, (_, fmt) in measures.items() if fmt == MONEY]
-        self.assertEqual(len(money), 17)
+        self.assertEqual(len(money), 21)
         self.assertEqual(MONEY.count("0.00"), 3)
         self.assertNotIn("0.000", MONEY)
         for table, name in money:

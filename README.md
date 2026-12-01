@@ -126,7 +126,7 @@ Invoke-Item dashboard/local/Gold/DataBuild.pbip             # then Refresh with 
 .venv/Scripts/python.exe -m dashboard.reconcile --baseline --port <local model port>
 ```
 
-Pages: overview, financial analysis, findings, audit and decision, rule catalog and a drill-through occurrence detail. For the self-signed local certificate, set `$env:PBI_SQL_TRUSTED_SERVERS = 'localhost'` before starting Desktop. Booked impact sums the difference of each primary cell; it is not the difference of the job grand total.
+Pages: overview, financial analysis, findings, audit and decision, rule catalog and an occurrence detail. The financial page keeps the official totals recorded in the workbooks apart from the recalculated sum of the services (difference = official minus recalculated), for the period and for the last cut. The detail shows only one occurrence, chosen in a searchable single-select list or by drill-through from the findings register (the register carries the unique occurrence id); without a valid choice it shows only an instruction, and it states when the list and the clicked record disagree. Structural blanks (unit price and contracted quantity of group, lot and total rows) are shown as not applicable, not as pending data. For the self-signed local certificate, set `$env:PBI_SQL_TRUSTED_SERVERS = 'localhost'` before starting Desktop. Booked impact sums the difference of each primary cell; it is not the difference of the job grand total.
 
 ### Tests
 

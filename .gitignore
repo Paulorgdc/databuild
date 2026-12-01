@@ -11,6 +11,7 @@
 !/dashboard/report.py
 !/dashboard/reconcile.py
 !/dashboard/query-desktop.ps1
+!/dashboard/refresh-desktop.ps1
 .pbi/
 *.abf
 *.pbip

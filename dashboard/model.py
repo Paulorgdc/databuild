@@ -72,7 +72,6 @@ TABLES = {
     "Pendências": ("fact_pendencia_valor", {
         "medicao_key": ("medicao_key", K), "item_key": ("item_key", K),
         "Campo": ("campo", T), "situacao": ("situacao", T),
-        "Situação": ("situacao_relatorio", T),
     }),
 }
 
@@ -130,8 +129,6 @@ REPORT_COLUMNS = {
         [estrutura = "Estrutura", formula = "Fórmulas", aritmetica = "Aritmética",
          referencia = "Referências", controle = "Controle financeiro",
          entre_medicoes = "Entre medições", contrato = "Contrato"], [categoria], [categoria])''', "text"),),
-    "Pendências": (("situacao_relatorio", '''if [situacao] = "pendente_dados" then "Aguardando dados"
-        else if [situacao] = "pendente_contratual" then "Aguardando contrato" else null''', "nullable text"),),
 }
 
 RELATIONSHIPS = (
@@ -175,9 +172,11 @@ MEASURES = {
             KEEPFILTERS('Severidade'[severidade_codigo] IN {"critica", "alta"}))""", COUNT),
     },
     "Pendências": {
-        "Campos pendentes": ("COALESCE(COUNTROWS('Pendências'), 0)", COUNT),
-        "Aguardando dados": ('CALCULATE([Campos pendentes], KEEPFILTERS(\'Pendências\'[situacao] = "pendente_dados"))', COUNT),
-        "Aguardando contrato": ('CALCULATE([Campos pendentes], KEEPFILTERS(\'Pendências\'[situacao] = "pendente_contratual"))', COUNT),
+        "Campos sem valor na origem": ("COALESCE(COUNTROWS('Pendências'), 0)", COUNT),
+        "Aguardando dados": ('CALCULATE([Campos sem valor na origem], KEEPFILTERS(\'Pendências\'[Situação] = "Aguardando dados"))', COUNT),
+        "Aguardando contrato": ('CALCULATE([Campos sem valor na origem], KEEPFILTERS(\'Pendências\'[Situação] = "Aguardando contrato"))', COUNT),
+        "Campos não aplicáveis": ('CALCULATE([Campos sem valor na origem], KEEPFILTERS(\'Pendências\'[Situação] = "Não se aplica"))', COUNT),
+        "Campos pendentes": ("[Aguardando dados] + [Aguardando contrato]", COUNT),
         "Prioridade de revisão": ("""IF([Medições] = 0, BLANK(),
             SWITCH(TRUE(), [Primários críticos ou altos] > 0, "Alta · erro comprovado",
                 [Validações contratuais] + [Aguardando contrato] > 0, "Revisar contrato",
@@ -207,9 +206,73 @@ for label, column in (("Contrato", "valor_contrato"), ("Medido", "val_med"),
     MEASURES["Valores"][f"Δ {label.lower()}"] = (f"""IF(NOT ISBLANK([{label} original]) &&
         NOT ISBLANK([{label} recalculado]), [{label} original] - [{label} recalculado])""", MONEY)
 
+# Totais oficiais (linhas de total das planilhas) x soma independente dos serviços. Os filtros de
+# categoria e serviço não se aplicam: o total oficial não existe por serviço.
+MEASURES["Valores"]["Total medido recalculado"] = (
+    "CALCULATE([Medido recalculado], REMOVEFILTERS('Item'))", MONEY)
+MEASURES["Valores"]["Diferença do total medido"] = ("""IF(NOT ISBLANK([Medido oficial]) &&
+    NOT ISBLANK([Total medido recalculado]), [Medido oficial] - [Total medido recalculado])""", MONEY)
+MEASURES["Valores"]["Acumulado recalculado no corte"] = (
+    "CALCULATE([Acumulado recalculado], REMOVEFILTERS('Item'))", MONEY)
+MEASURES["Valores"]["Diferença do acumulado no corte"] = ("""IF(NOT ISBLANK([Acumulado oficial no corte]) &&
+    NOT ISBLANK([Acumulado recalculado no corte]), [Acumulado oficial no corte] - [Acumulado recalculado no corte])""", MONEY)
+
 MEASURES["Valores"]["Serviços sem par medido"] = ("""COALESCE(COUNTROWS(FILTER('Valores',
     RELATED('Item'[tipo]) = "folha" &&
     (ISBLANK('Valores'[val_med]) || ISBLANK('Valores'[val_med_recalc])))), 0)""", COUNT)
+
+
+# Seletor de ocorrência (tabela desconectada) e medidas do detalhe. A ocorrência exibida é a escolhida no
+# seletor; sem escolha, a única ocorrência do filtro (drill-through). Qualquer outro caso mostra a instrução.
+SELECAO = "Seleção de ocorrência"
+INSTRUCAO = "Selecione uma ocorrência no seletor ou use o drill-through da página Inconsistências."
+ORIGEM_DAX = """VAR Escolha = SELECTEDVALUE('Seleção de ocorrência'[ocorrencia_id])
+VAR Registro = IF(COUNTROWS('Ocorrências') = 1, MAX('Ocorrências'[Ocorrência]))
+RETURN SWITCH(TRUE(),
+    NOT ISBLANK(Escolha) && NOT ISBLANK(Registro) && Escolha <> Registro,
+        "Seletor ativo, diferente do registro clicado: limpe o seletor (borracha) para ver o registro.",
+    NOT ISBLANK(Escolha), "Exibindo a ocorrência escolhida no seletor.",
+    NOT ISBLANK(Registro), "Exibindo a ocorrência do registro (drill-through).",
+    "Escolha ou pesquise: medição · aba · célula · regra.")"""
+SELECAO_DAX = """VAR Base = ADDCOLUMNS(
+    SELECTCOLUMNS('Ocorrências', "id", 'Ocorrências'[Ocorrência], "loc", 'Ocorrências'[Localização],
+        "tit", RELATED('Regra'[Título])),
+    "rot", [loc] & " · " & [tit])
+RETURN SELECTCOLUMNS(Base, "ocorrencia_id", [id],
+    "Ocorrência", [rot] & IF(COUNTROWS(FILTER(Base, [rot] = EARLIER([rot]))) > 1, " · " & RIGHT([id], 4), ""))"""
+
+
+def _detalhe(expressao, vazio='"—"'):
+    return f"""VAR Escolha = SELECTEDVALUE('{SELECAO}'[ocorrencia_id])
+RETURN IF(NOT ISBLANK(Escolha),
+    COALESCE(MAXX(FILTER(ALL('Ocorrências'), 'Ocorrências'[Ocorrência] = Escolha), {expressao}), {vazio}),
+    IF(COUNTROWS('Ocorrências') = 1, COALESCE(MAXX('Ocorrências', {expressao}), {vazio}), {vazio}))"""
+
+
+DETAIL_MEASURES = {SELECAO: {
+    "Localização": (_detalhe("'Ocorrências'[Localização]", f'"{INSTRUCAO}"'), None),
+    "Descrição do item": (_detalhe("'Ocorrências'[Descrição do item]"), None),
+    "Regra aplicada": (_detalhe("RELATED('Regra'[Título])"), None),
+    "Classe da ocorrência": (_detalhe("RELATED('Classe'[Classe])"), None),
+    "Causa da ocorrência": (_detalhe("RELATED('Causa'[Causa])"), None),
+    "Severidade da ocorrência": (_detalhe("RELATED('Severidade'[Severidade])"), None),
+    **{name: (_detalhe(f"'Ocorrências'[{name}]"), None) for name in (
+        "Problema encontrado", "Por que aconteceu", "Fórmula na célula", "Fórmula para revisão",
+        "Observação sobre fórmula e valor", "Valor na planilha", "Valor esperado",
+        "Diferença (original − esperado)", "Origem do problema", "Células afetadas", "Como revisar")},
+    "Ocorrência exibida": (ORIGEM_DAX, None),
+}}
+# Rótulo curto no cabeçalho das tabelas; o nome da medida segue único no modelo.
+DISPLAY_NAMES = {"Classe da ocorrência": "Classe", "Causa da ocorrência": "Causa",
+                 "Severidade da ocorrência": "Severidade"}
+ALL_MEASURES = {t: {**MEASURES.get(t, {}), **DETAIL_MEASURES.get(t, {})} for t in {*MEASURES, *DETAIL_MEASURES}}
+
+CALCULATED_COLUMNS = {"Pendências": (("Situação", """VAR Tipo = RELATED('Item'[tipo])
+RETURN SWITCH(TRUE(),
+    'Pendências'[situacao] = "pendente_contratual", "Aguardando contrato",
+    'Pendências'[situacao] = "pendente_dados" && Tipo <> "folha" &&
+        'Pendências'[Campo] IN {"preco", "qtd_contrato"}, "Não se aplica",
+    'Pendências'[situacao] = "pendente_dados", "Aguardando dados")"""),)}
 
 
 def write_model(root: Path, server: str, database: str, write_json):
@@ -222,7 +285,7 @@ def write_model(root: Path, server: str, database: str, write_json):
         "version": "4.2", "settings": {},
     })
     (definition / "database.tmdl").write_text("database\n\tcompatibilityLevel: 1604\n", encoding="utf-8")
-    refs = "".join(f"\nref table '{table}'" for table in TABLES)
+    refs = "".join(f"\nref table '{table}'" for table in (*TABLES, SELECAO))
     (definition / "model.tmdl").write_text(
         "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n"
         "\tsourceQueryCulture: pt-BR\n\tdataAccessOptions\n\t\tlegacyRedirects\n\t\treturnErrorValuesAsNull\n"
@@ -239,7 +302,7 @@ def write_model(root: Path, server: str, database: str, write_json):
 
     for table, (source, columns) in TABLES.items():
         elements = [f"table '{table}'"]
-        for name, (dax, fmt) in MEASURES.get(table, {}).items():
+        for name, (dax, fmt) in ALL_MEASURES.get(table, {}).items():
             expression = "\n".join("\t\t\t" + line.strip() for line in dax.splitlines())
             elements.append(f"\tmeasure '{name}' =\n{expression}" + (f"\n\t\tformatString: {fmt}" if fmt else ""))
         for name, (_, dtype) in columns.items():
@@ -255,6 +318,9 @@ def write_model(root: Path, server: str, database: str, write_json):
             if name == name.lower():
                 text += "\n\t\tisHidden"
             elements.append(text)
+        for name, dax in CALCULATED_COLUMNS.get(table, ()):
+            expression = "\n".join("\t\t\t" + line.strip() for line in dax.splitlines())
+            elements.append(f"\tcolumn '{name}' =\n{expression}\n\t\tdataType: string\n\t\tsummarizeBy: none")
         steps = [f"Source = Sql.Database({m_text(server)}, {m_text(database)}, [CreateNavigationProperties = false])",
                  f'Gold = Source{{[Schema = "gold", Item = {m_text(source)}]}}[Data]']
         previous = "Gold"
@@ -280,3 +346,15 @@ def write_model(root: Path, server: str, database: str, write_json):
         elements.append(f"\tpartition '{table}' = m\n\t\tmode: import\n\t\tsource =\n"
                         f"\t\t\tlet {m}\n\t\t\tin {previous}")
         (tables / f"{table}.tmdl").write_text("\n\n".join(elements) + "\n", encoding="utf-8")
+
+    elements = [f"table '{SELECAO}'"]
+    for name, (dax, _) in DETAIL_MEASURES[SELECAO].items():
+        expression = "\n".join("\t\t\t" + line.strip() for line in dax.splitlines())
+        elements.append(f"\tmeasure '{name}' =\n{expression}")
+    elements.append("\tcolumn ocorrencia_id\n\t\tdataType: string\n\t\tsummarizeBy: none\n\t\tisHidden"
+                    "\n\t\tsourceColumn: ocorrencia_id")
+    elements.append("\tcolumn 'Ocorrência'\n\t\tdataType: string\n\t\tsummarizeBy: none"
+                    "\n\t\tsourceColumn: Ocorrência")
+    expression = "\n".join("\t\t\t" + line.strip() for line in SELECAO_DAX.splitlines())
+    elements.append(f"\tpartition '{SELECAO}' = calculated\n\t\tmode: import\n\t\tsource =\n{expression}")
+    (tables / f"{SELECAO}.tmdl").write_text("\n\n".join(elements) + "\n", encoding="utf-8")

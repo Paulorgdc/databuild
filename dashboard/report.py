@@ -1,7 +1,7 @@
 """Author the PBIR pages from presentation metadata and field bindings."""
 import hashlib
 
-from dashboard.model import MEASURES, MONEY
+from dashboard.model import ALL_MEASURES as MEASURES, DISPLAY_NAMES, MONEY, SELECAO
 
 SCHEMA = "https://developer.microsoft.com/json-schemas/fabric/item/report"
 NAVY = "#122640"
@@ -19,7 +19,7 @@ W, H = 1360, 820
 
 PAGES = (
     ("overview", "Visão geral", "Medições publicadas e qualidade dos dados"),
-    ("finance", "Análise financeira", "Comparação no grão de serviço • Δ = original menos recalculado"),
+    ("finance", "Análise financeira", "Totais oficiais das planilhas × soma recalculada dos serviços • diferença = oficial menos recalculado"),
     ("findings", "Inconsistências", "Erros comprovados, efeitos em cascata e casos que exigem revisão"),
     ("review", "Auditoria e decisão", "Priorize erros de alta severidade e acompanhe o que ainda depende de validação"),
     ("catalog", "Catálogo de regras", "Consulte o que cada regra verifica e filtre pelo tipo de verificação"),
@@ -62,9 +62,10 @@ def projection(binding, source=None):
     table, name = binding
     kind = "Measure" if name in MEASURES.get(table, {}) else "Column"
     ref = {"Entity": table} if source is None else {"Source": source}
+    shown = {"displayName": DISPLAY_NAMES[name]} if kind == "Measure" and name in DISPLAY_NAMES else {}
     return {
         "field": {kind: {"Expression": {"SourceRef": ref}, "Property": name}},
-        "queryRef": f"{table}.{name}", "nativeQueryRef": name,
+        "queryRef": f"{table}.{name}", "nativeQueryRef": name, **shown,
     }
 
 
@@ -80,7 +81,7 @@ class Page:
             "objects": {"background": style(color=color(PAPER), transparency=expr(0))},
         }
         if key == "detail":
-            binding = projection(("Ocorrências", "Localização"))["field"]
+            binding = projection(("Ocorrências", "Ocorrência"))["field"]
             filter_name = ident("detail/drill-filter")
             page.update({
                 "visibility": "HiddenInViewMode",
@@ -100,6 +101,12 @@ class Page:
         ])
         if key == "detail":
             self.navigation(0, "findings", "← Voltar ao registro", action_type="Back")
+            self.visual("selector", "slicer", (288, 128, 1048, 42), query={"Values": [(SELECAO, "Ocorrência")]},
+                        alt="Selecionar ocorrência por medição, aba, célula e regra",
+                        objects={"data": style(mode=expr("Dropdown")),
+                                 "header": style(show=expr(False)),
+                                 "selection": style(singleSelect=expr(True), selectAllCheckboxEnabled=expr(False)),
+                                 "general": style(selfFilterEnabled=expr(True))})
         else:
             for index, (target, label, _) in enumerate(NAVIGATION):
                 self.navigation(index, target, label)
@@ -192,7 +199,7 @@ class Page:
                         objects={"data": style(mode=expr("Dropdown")),
                                  "header": style(show=expr(True), fontColor=color(INK))})
 
-    def cards(self, *measures, y=274, height=104, colors=()):
+    def cards(self, *measures, y=274, height=104, colors=(), tag="card"):
         width = (W - 48 - 12 * (len(measures) - 1)) // len(measures)
         for index, (binding, label) in enumerate(measures):
             currency = MEASURES[binding[0]][binding[1]][1] == MONEY
@@ -201,17 +208,17 @@ class Page:
                       "labelDisplayUnits": expr(1)}
             if currency:
                 labels["labelPrecision"] = expr(2)
-            self.visual(f"card-{index}", "card", (24 + index * (width + 12), y, width, height),
+            self.visual(f"{tag}-{index}", "card", (24 + index * (width + 12), y, width, height),
                         title=label, query={"Values": [binding]}, objects={
                             "labels": style(**labels),
                             "categoryLabels": style(show=expr(False)),
                         })
 
     def table(self, key, bounds, title, *columns, descending=None, require_rows=None, widths=(), size=11,
-              plain=False):
+              plain=False, bare=False):
         # plain: sem título; o cabeçalho da coluna vira o rótulo do campo, para sobrar espaço ao texto.
-        header = (WHITE, MUTED, 10) if plain else (NAVY, WHITE, 11)
-        self.visual(key, "tableEx", bounds, title=None if plain else title, alt=title,
+        header = (WHITE, WHITE, 8) if bare else (WHITE, MUTED, 10) if plain else (NAVY, WHITE, 11)
+        self.visual(key, "tableEx", bounds, title=None if plain or bare else title, alt=title,
                     query={"Values": columns},
                     descending=descending, require_rows=require_rows, objects={
                         "columnHeaders": style(autoSizeColumnWidth=expr(not widths), wordWrap=expr(bool(widths)),
@@ -298,6 +305,7 @@ def write_report(root, write_json):
     measurements = summary("Medições")
     service_count = values("Itens de serviço")
     pending_count = pending("Campos pendentes")
+    pending_count_all = pending("Campos sem valor na origem")
 
     overview.filters(med, date)
     overview.cards((summary("Medições"), "Medições publicadas"),
@@ -315,22 +323,30 @@ def write_report(root, write_json):
     location = issue("Localização")
 
     finance.filters(med, category, service)
-    finance.cards((values("Medido original"), "Medido na planilha"),
-                  (values("Medido recalculado"), "Medido recalculado"),
-                  (values("Δ medido"), "Diferença (original − recalculado)"),
-                  (values("Serviços sem par medido"), "Serviços sem par"))
+    finance.cards((summary("Medido oficial"), "Total medido oficial (planilhas)"),
+                  (values("Total medido recalculado"), "Total medido recalculado"),
+                  (values("Diferença do total medido"), "Diferença do total (oficial − recalculado)"),
+                  (summary("Acumulado oficial no corte"), "Acumulado oficial no último corte"),
+                  (values("Acumulado recalculado no corte"), "Acumulado recalculado no último corte"),
+                  (values("Diferença do acumulado no corte"), "Diferença no acumulado (oficial − recalculado)"),
+                  y=262, height=100, colors=(TEAL, BLUE, RED, TEAL, BLUE, RED))
+    finance.cards((values("Medido original"), "Soma dos serviços · planilha"),
+                  (values("Medido recalculado"), "Soma dos serviços · recalculada"),
+                  (values("Δ medido"), "Diferença (original − recalc.)"),
+                  (values("Serviços sem par medido"), "Serviços sem par"),
+                  y=368, height=66, colors=(INK, INK, INK, INK), tag="service-card")
     flow_widths = (70, 500, 118, 118, 112, 118, 118, 112)
-    finance.table("flows", (24, 396, 1312, 177), "Medido e contrato por serviço",
+    finance.table("flows", (24, 440, 1312, 168), "Medido e contrato por serviço",
                   med, service, values("Medido original"), values("Medido recalculado"),
                   values("Δ medido"), values("Contrato original"), values("Contrato recalculado"),
                   values("Δ contrato"), require_rows=service_count, widths=flow_widths)
-    finance.table("snapshots", (24, 585, 1312, 189), "Acumulado e saldo no último corte do filtro",
+    finance.table("snapshots", (24, 614, 1312, 160), "Acumulado e saldo no último corte do filtro",
                   med, service, values("Acumulado original"), values("Acumulado recalculado"),
                   values("Δ acumulado"), values("Saldo original"), values("Saldo recalculado"), values("Δ saldo"),
                   require_rows=service_count, widths=flow_widths)
     finance.banner("nulls", (24, 780, 1312, 32), PAPER, [
-        ("Em branco = valor não comparável por falta de dado, não é zero. Totais exigem todos os valores do recorte.",
-         13, MUTED),
+        ("Cartões superiores: totais oficiais × soma dos serviços recalculada (ignoram categoria e serviço). "
+         "Em branco = não comparável por falta de dado, não é zero.", 12, MUTED),
     ])
 
     findings.filters(med, issue("Aba"), issue("Célula"), category, service, class_, sev, title, per_row=4)
@@ -343,28 +359,34 @@ def write_report(root, write_json):
     findings.table("rules", (24, 616, 334, 158), "Ocorrências por regra", title, total,
                    descending=total, require_rows=total, widths=(195, 105))
     findings.table("register", (370, 436, 966, 338), "Registro de ocorrências · botão direito para detalhar",
-                   location, title, class_, cause, sev, widths=(285, 380, 120, 100, 60), require_rows=total)
+                   location, title, class_, cause, sev, issue("Ocorrência"), widths=(250, 340, 110, 95, 60, 111),
+                   require_rows=total)
     findings.banner("drill-help", (370, 780, 966, 32), PAPER, [
-        ("Clique com o botão direito em uma linha → Detalhar → Detalhe da ocorrência.", 13, MUTED),
+        ("Clique com o botão direito em uma linha → Detalhar → Detalhe da ocorrência (a coluna Ocorrência é o identificador).",
+         13, MUTED),
     ])
 
     review.filters(med, category, service, pending("Situação"))
-    review.cards((issue("Primários críticos ou altos"), "Erros críticos ou altos"),
-                 (impacts, "Erros com impacto financeiro"), (contract, "Ocorrências contratuais"),
-                 (pending("Aguardando contrato"), "Campos aguardando contrato"),
-                 (pending("Aguardando dados"), "Campos aguardando dados"), colors=(RED, RED, BLUE, BLUE, AMBER))
-    review.table("priorities", (24, 390, 1312, 138), "Prioridade por medição",
+    review.cards((primary, "Erros primários identificados"),
+                 (impacts, "Impactos contabilizados (ocorrências)"),
+                 (financial_impact, "Soma dos impactos por célula"),
+                 (values("Diferença do total medido"), "Divergência consolidada · total medido"),
+                 (values("Diferença do acumulado no corte"), "Divergência consolidada · acumulado no corte"),
+                 (pending_count, "Campos realmente pendentes"),
+                 y=264, height=96, colors=(RED, RED, RED, BLUE, BLUE, AMBER))
+    review.table("priorities", (24, 372, 1312, 124), "Prioridade por medição",
                  med, pending("Prioridade de revisão"), issue("Primários críticos ou altos"), impacts,
-                 contract, pending("Aguardando dados"), pending("Aguardando contrato"), require_rows=measurements,
+                 contract, pending("Aguardando dados"), pending("Campos não aplicáveis"), require_rows=measurements,
                  widths=(110, 300, 190, 190, 170, 150, 160))
-    review.table("impact", (24, 538, 760, 236), "Revisar primeiro · erros com impacto (botão direito para detalhar)",
-                 location, sev, issue("Impacto contabilizado"), require_rows=impacts, widths=(480, 90, 140))
-    review.table("open-fields", (796, 538, 540, 236), "Campos que dependem de dados ou contrato",
-                 med, code, pending("Campo"), pending("Situação"),
-                 require_rows=pending_count, widths=(80, 80, 140, 190))
+    review.table("impact", (24, 506, 760, 268), "Revisar primeiro · erros com impacto (botão direito para detalhar)",
+                 location, sev, issue("Impacto contabilizado"), issue("Ocorrência"), require_rows=impacts,
+                 widths=(320, 100, 140, 160))
+    review.table("open-fields", (796, 506, 540, 268), "Campos sem valor na origem · pendências e não aplicáveis",
+                 pending("Campo"), pending("Situação"), pending("Campos sem valor na origem"),
+                 require_rows=pending_count_all, widths=(150, 190, 160))
     review.banner("impact-help", (24, 780, 1312, 32), PAPER, [
-        ("Impacto = diferença de cada célula primária (original − esperado). A soma não equivale à diferença "
-         "do total da obra.", 13, MUTED),
+        ("Erros = ocorrências primárias. Impacto = diferença de uma célula primária (original − esperado), sem dupla "
+         "contagem; a soma mistura mês e acumulado. Divergência consolidada = total oficial − recalculado.", 12, MUTED),
     ])
 
     catalog.filters(rule_type, title)
@@ -382,12 +404,15 @@ def write_report(root, write_json):
         ("As regras identificam e sinalizam inconsistências; elas não alteram a planilha.", 13, MUTED),
     ])
 
-    def box(key, bounds, column, size=11):
-        detail.table(key, bounds, column, issue(column), widths=(bounds[2] - 40,), require_rows=total, size=size,
-                     plain=True)
+    def sel(name): return field(SELECAO, name)
 
-    detail.table("where", (24, 176, 1312, 108), "Onde está", location, issue("Descrição do item"), title,
-                 class_, cause, sev, widths=(300, 300, 340, 130, 130, 80), require_rows=total, plain=True)
+    def box(key, bounds, column, size=11):
+        detail.table(key, bounds, column, sel(column), widths=(bounds[2] - 40,), size=size, plain=True)
+
+    detail.table("where", (24, 176, 1312, 108), "Onde está", sel("Localização"), sel("Descrição do item"),
+                 sel("Regra aplicada"), sel("Classe da ocorrência"), sel("Causa da ocorrência"),
+                 sel("Severidade da ocorrência"), sel("Ocorrência exibida"),
+                 widths=(215, 190, 225, 100, 100, 80, 327), plain=True)
     box("problem", (24, 290, 650, 90), "Problema encontrado")
     box("why", (686, 290, 650, 90), "Por que aconteceu")
     box("formula", (24, 386, 429, 80), "Fórmula na célula", 12)

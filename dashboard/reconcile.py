@@ -7,15 +7,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dashboard.build import ROOT
-from dashboard.model import MEASURES
+from dashboard.model import DETAIL_MEASURES, INSTRUCAO, MEASURES, SELECAO
 from scripts.db import carregar_env, conectar
 
-REPORT_BASELINE = (2, 77, 25, 42, 8, 2, 0, 4, 160, 160, 0)  # MED 01 e MED 02, catálogo de 35 regras
+# MED 01 e MED 02, catálogo de 35 regras. Os 160 campos sem valor na origem são preço e quantidade
+# contratada de linhas de seção, lote e total: não se aplicam, logo não há pendência real.
+REPORT_BASELINE = (2, 77, 25, 42, 8, 2, 0, 4, 0, 0, 0, 160, 160)
 COUNT_COLUMNS = (
     "Medições", "Total de ocorrências", "Erros primários", "Cascatas", "Suspeitas",
     "Exceções legítimas", "Validações contratuais", "Impactos contabilizados",
-    "Campos pendentes", "Aguardando dados", "Aguardando contrato",
+    "Campos pendentes", "Aguardando dados", "Aguardando contrato", "Campos não aplicáveis",
+    "Campos sem valor na origem",
 )
+NAO_APLICA = "tipo <> 'folha' AND campo IN ('preco', 'qtd_contrato') AND situacao = 'pendente_dados'"
 
 
 def sql_expected(connection, med=None, date=None, parent=None, service=None, issue_class=None):
@@ -35,9 +39,14 @@ def sql_expected(connection, med=None, date=None, parent=None, service=None, iss
         "Impacto financeiro comprovado": "SELECT SUM(impacto_contabilizado) FROM Booked",
         "Primários críticos ou altos": """SELECT COUNT(*) FROM Issues WHERE classe = 'comprovado'
             AND causa = 'primaria' AND severidade IN ('critica', 'alta')""",
-        "Campos pendentes": "SELECT COUNT(*) FROM Pending",
-        "Aguardando dados": "SELECT COUNT(*) FROM Pending WHERE situacao = 'pendente_dados'",
+        "Campos sem valor na origem": "SELECT COUNT(*) FROM Pending",
+        "Aguardando dados": f"SELECT COUNT(*) FROM Pending WHERE situacao = 'pendente_dados' AND NOT ({NAO_APLICA})",
         "Aguardando contrato": "SELECT COUNT(*) FROM Pending WHERE situacao = 'pendente_contratual'",
+        "Campos não aplicáveis": f"SELECT COUNT(*) FROM Pending WHERE {NAO_APLICA}",
+        "Total medido recalculado": """SELECT CASE WHEN COUNT(val_med_recalc) = COUNT(*)
+            THEN SUM(val_med_recalc) END FROM AllServices""",
+        "Acumulado recalculado no corte": """SELECT CASE WHEN COUNT(val_ac_recalc) = COUNT(*)
+            THEN SUM(val_ac_recalc) END FROM AllServicesAtCut""",
     }
     for label, column in (("Contrato", "contrato_total"), ("Acumulado", "valor_acumulado"), ("Saldo", "saldo")):
         metrics[f"{label} oficial no corte"] = f"""SELECT CASE WHEN COUNT({column}) = COUNT(*)
@@ -73,6 +82,14 @@ def sql_expected(connection, med=None, date=None, parent=None, service=None, iss
             SELECT * FROM Services WHERE numero = (
                 SELECT MAX(m.numero) FROM gold.fact_valor_item v
                 JOIN Measurements m ON m.medicao_key = v.medicao_key)
+        ), AllServices AS (
+            SELECT m.numero, v.* FROM gold.fact_valor_item v
+            JOIN Measurements m ON m.medicao_key = v.medicao_key
+            JOIN gold.dim_item i ON i.item_key = v.item_key WHERE i.tipo = 'folha'
+        ), AllServicesAtCut AS (
+            SELECT * FROM AllServices WHERE numero = (
+                SELECT MAX(m.numero) FROM gold.fact_valor_item v
+                JOIN Measurements m ON m.medicao_key = v.medicao_key)
         ), Issues AS (
             SELECT o.*, c.classe, a.causa, s.severidade FROM gold.fact_ocorrencia o
             JOIN Measurements m ON m.medicao_key = o.medicao_key JOIN Items i ON i.item_key = o.item_key
@@ -83,12 +100,20 @@ def sql_expected(connection, med=None, date=None, parent=None, service=None, iss
         ), Booked AS (
             SELECT * FROM Issues WHERE contabiliza_impacto = 1 AND classe = 'comprovado' AND causa = 'primaria'
         ), Pending AS (
-            SELECT p.* FROM gold.fact_pendencia_valor p
+            SELECT p.*, i.tipo FROM gold.fact_pendencia_valor p
             JOIN Measurements m ON m.medicao_key = p.medicao_key JOIN Items i ON i.item_key = p.item_key
         )
         SELECT {temps}
     """, args).fetchone()
     result = dict(zip(metrics, row, strict=True))
+
+    def difference(official, recalculated):
+        return None if official is None or recalculated is None else official - recalculated
+
+    result["Campos pendentes"] = result["Aguardando dados"] + result["Aguardando contrato"]
+    result["Diferença do total medido"] = difference(result["Medido oficial"], result["Total medido recalculado"])
+    result["Diferença do acumulado no corte"] = difference(
+        result["Acumulado oficial no corte"], result["Acumulado recalculado no corte"])
     if result["Medições"] == 0:
         priority = None
     elif result["Primários críticos ou altos"]:
@@ -212,7 +237,7 @@ def reconcile(connection, port, desktop_bin, baseline):
         original = expected[index]
         checks = (original["Total de ocorrências"], original["Erros primários"] + original["Cascatas"],
                   *(original[n] for n in COUNT_COLUMNS[3:8]),
-                  original["Aguardando dados"], original["Aguardando contrato"])
+                  original["Aguardando dados"] + original["Campos não aplicáveis"], original["Aguardando contrato"])
         if row is None or tuple(row) != checks:
             raise ValueError("A measurement differs from the Gold quality view.")
     print(f"SQL: {len(measurements)} measurements, {len(names)} measures, {len(args)} contexts.")
@@ -245,6 +270,52 @@ def reconcile(connection, port, desktop_bin, baseline):
     if desktop_rows(query, port, desktop_bin) != [[str(value) for value in coverage]]:
         raise ValueError("The Desktop audit coverage differs from Gold.")
     print(f"Desktop audit: {len(coverage)} coverage counts match Gold.")
+    reconcile_detail(connection, port, desktop_bin)
+
+
+def detail_query(names):
+    selected = ", ".join(f'"s{i}", CALCULATE([{n}], TREATAS({{[id]}}, \'{SELECAO}\'[ocorrencia_id]))'
+                         for i, n in enumerate(names))
+    drilled = ", ".join(f'"d{i}", CALCULATE([{n}], TREATAS({{[id]}}, \'Ocorrências\'[Ocorrência]))'
+                        for i, n in enumerate(names))
+    return ("EVALUATE VAR Ids = SELECTCOLUMNS('Ocorrências', \"id\", 'Ocorrências'[Ocorrência])\n"
+            f"RETURN ADDCOLUMNS(Ids, {selected}, {drilled})")
+
+
+def reconcile_detail(connection, port, desktop_bin):
+    """Seletor, drill-through e Gold devem mostrar a mesma ocorrência; sem seleção válida, só a instrução."""
+    todos = list(DETAIL_MEASURES[SELECAO])
+    names = [n for n in todos if n != "Ocorrência exibida"]
+    raw = {row[0]: row[1:] for row in connection.execute(
+        "SELECT ocorrencia_id, localizacao, inconsistencia, por_que_aconteceu, recomendacao "
+        "FROM gold.vw_detalhe_ocorrencia")}
+    rows = desktop_rows(detail_query(names), port, desktop_bin)
+    if len(rows) != len(raw) or {row[0] for row in rows} != set(raw):
+        raise ValueError("The Desktop detail does not cover every occurrence.")
+    columns = {"Localização": 0, "Problema encontrado": 1, "Por que aconteceu": 2, "Como revisar": 3}
+    for row in rows:
+        selected, drilled = row[1:1 + len(names)], row[1 + len(names):]
+        if selected != drilled:
+            raise ValueError("The selector and the drill-through show different occurrence details.")
+        for name, position in columns.items():
+            wanted = raw[row[0]][position]
+            if selected[names.index(name)] != (wanted if wanted is not None else "—"):
+                raise ValueError(f"The detail {name} differs from Gold.")
+    blank = desktop_rows("EVALUATE ROW(" + ", ".join(f'"c{i}", [{n}]' for i, n in enumerate(todos)) + ")",
+                         port, desktop_bin)[0]
+    two = desktop_rows("EVALUATE ROW(" + ", ".join(
+        f'"c{i}", CALCULATE([{n}], TREATAS(TOPN(2, VALUES(\'Ocorrências\'[Ocorrência])), \'Ocorrências\'[Ocorrência]))'
+        for i, n in enumerate(todos)) + ")", port, desktop_bin)[0]
+    for label, empty in (("no selection", blank), ("two occurrences", two)):
+        for name, value in zip(todos, empty, strict=True):
+            wanted = INSTRUCAO if name == "Localização" else None
+            if name == "Ocorrência exibida":
+                if value != "Escolha ou pesquise: medição · aba · célula · regra.":
+                    raise ValueError(f"The detail source must invite a selection ({label}).")
+            elif value != (wanted or "—"):
+                raise ValueError(f"With {label} the detail must show only the instruction.")
+    print(f"Desktop detail: {len(rows)} occurrences identical via selector, drill-through and Gold; "
+          f"{len(todos)} elements show only the instruction with no selection or with two occurrences.")
 
 
 def main():
