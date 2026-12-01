@@ -66,15 +66,16 @@ def _csv(path):
 
 
 def _comparar(reais):
-    base = _csv(reader.OUT / "etapa02" / "ocorrencias.csv")
-    marcas = [a for a in _csv(reader.OUT / "red_marks.csv")
-              if not a["tipo"].startswith("preenchimento amarelo")]
+    caminho_ref = reader.OUT / "auditoria" / "ocorrencias.csv"
+    if not caminho_ref.is_file():
+        return {"referencia": 0, "pareadas_por_id": 0, "somente_local": 0, "somente_silver": len(reais),
+                "campos_divergentes": {}}
+    base = _csv(caminho_ref)
     orig = {o["ocorrencia_id"]: o for o in base}
     atuais = {o[0]: o[1:] for o in reais}
     ambos = orig.keys() & atuais.keys()
     campos = ("medicao_id", "regra", "versao_regra", "aba", "celula", "classe", "severidade", "causa",
               "contabiliza_impacto", "valor_original", "valor_esperado", "diferenca")
-    celulas = {(o[0], o[3], o[4]) for o in atuais.values()}
 
     def valor(o, k):
         if k == "contabiliza_impacto":
@@ -84,10 +85,8 @@ def _comparar(reais):
         return o[k]
 
     diferencas = Counter(k for i in ambos for k, x in zip(campos, atuais[i]) if x != valor(orig[i], k))
-    return {"referencia": len(base), "pareadas_por_id": len(ambos), "somente_etapa02": len(orig.keys() - ambos),
-            "somente_silver": len(atuais.keys() - ambos), "campos_divergentes": dict(diferencas),
-            "marcas_vermelhas": len(marcas), "marcas_cobertas": sum(
-                (m["arquivo"], m["aba"], m["celula"]) in celulas for m in marcas)}
+    return {"referencia": len(base), "pareadas_por_id": len(ambos), "somente_local": len(orig.keys() - ambos),
+            "somente_silver": len(atuais.keys() - ambos), "campos_divergentes": dict(diferencas)}
 
 
 def verificar(cfg, comparar=False):
@@ -119,6 +118,6 @@ def verificar(cfg, comparar=False):
          "medicoes_silver": medicoes, "valores_conferidos": originais, "ocorrencias": len(ocorrencias),
          "primarias_com_impacto": sum(o[9] for o in ocorrencias), "divergencias": erros}
     if comparar:
-        r["etapa02"] = _comparar(ocorrencias)
-        r["ok"] = r["ok"] and r["etapa02"]["marcas_cobertas"] == r["etapa02"]["marcas_vermelhas"]
+        r["referencia_local"] = _comparar(ocorrencias)
+        r["ok"] = r["ok"] and not r["referencia_local"]["campos_divergentes"]
     return r

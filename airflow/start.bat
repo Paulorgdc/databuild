@@ -2,11 +2,14 @@
 setlocal
 pushd "%~dp0" || exit /b 1
 
-wsl.exe -d Ubuntu-24.04 -u root --exec bash ./manage.sh start
+wsl.exe -d Ubuntu-24.04 -u root --cd "%CD%" --exec bash ./manage.sh start
 if errorlevel 1 goto :failed
 
 rem Keep a WSL session attached while the services are running.
-powershell.exe -NoProfile -Command "Start-Process -FilePath wsl.exe -ArgumentList '-d Ubuntu-24.04 -u databuild_airflow --exec bash ./manage.sh hold' -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -ErrorAction Stop"
+powershell.exe -NoProfile -Command ^
+    "$directory = (Get-Location).Path;" ^
+    "$arguments = '-d Ubuntu-24.04 -u databuild_airflow --cd ' + [char]34 + $directory + [char]34 + ' --exec bash ./manage.sh hold';" ^
+    "Start-Process -FilePath wsl.exe -ArgumentList $arguments -WindowStyle Hidden -ErrorAction Stop"
 if errorlevel 1 goto :failed
 
 echo Checking Airflow from Windows...

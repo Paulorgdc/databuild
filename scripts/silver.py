@@ -25,7 +25,7 @@ import reader
 import recalc
 import silver_source
 
-VERSAO = "silver-1"
+VERSAO = "silver-3"
 JAR = db.ROOT / ".runtime" / "mssql-jdbc-13.6.0.jre11.jar"
 NIVEIS = {"total": 0, "lote": 1, "secao": 2, "folha": 3}
 CELULA = re.compile(r"[A-Z]{1,3}([1-9]\d*)\Z")
@@ -122,22 +122,41 @@ def _valores(res, fontes):
     achados["contratual"] = achados.classe.eq("depende_validacao_contratual")
     por_celula = achados.groupby(["medicao", "celula"]).contratual.any().to_dict()
     linhas = []
-    for med in res.medicoes:
+    meds_ord = sorted(res.medicoes, key=lambda x: x.numero)
+    ant_med = None
+    ant_recalc_exato = None
+    for med in meds_ord:
         fonte = fontes[med.id]
         externos = {l.codigo: {campo: fonte.decimal(reader.MAIN_SHEET, f"{col}{l.row}")
                                for campo, col in med.colunas.items()} for l in med.linhas.values()}
+        ant_uso = (
+            ant_med
+            if ant_med is not None and ant_med.obra_id == med.obra_id and med.numero == ant_med.numero + 1
+            else None
+        )
         with localcontext() as ctx:
             ctx.prec = 50
-            recalc.calcular_valores(med, externos)
+            recalc.calcular_valores(
+                med,
+                externos,
+                anterior=ant_uso,
+                ant_recalc_exato=ant_recalc_exato if ant_uso is not None else None,
+            )
+        ant_med = med
+        ant_recalc_exato = {cod: dict(ln.recalc) for cod, ln in med.linhas.items()}
         for l in med.linhas.values():
             for campo, col in med.colunas.items():
                 celula = f"{col}{l.row}"
                 original = externos[l.codigo][campo]
+                ref_local = l.local.get(campo)
                 esperado = l.recalc.get(campo)
+                motivo_val = l.motivo_valor.get(campo)
                 chave = (med.id, celula)
                 if por_celula.get(chave, False):
                     situacao = "pendente_contratual"
-                elif original is None or campo in recalc.CAMPOS_CALC and esperado is None:
+                elif campo in recalc.CAMPOS_CALC and esperado is None:
+                    situacao = "pendente_dados"
+                elif original is None and campo in ("qtd_contrato", "preco"):
                     situacao = "pendente_dados"
                 elif chave in por_celula:
                     situacao = "com_ocorrencia"
@@ -145,33 +164,46 @@ def _valores(res, fontes):
                     situacao = "sem_ocorrencia"
                 linhas.append((fonte.arquivo.id, l.codigo, campo,
                                None if original is None else str(original),
+                               None if ref_local is None else str(ref_local),
                                None if esperado is None else str(esperado),
-                               fonte.formulas.get(celula), celula, situacao))
+                               fonte.formulas.get(celula), celula, situacao, motivo_val))
     return linhas
 
 
 def _gravar_jdbc(spark, cfg, run_id, linhas):
     from pyspark.sql import functions as F
 
-    schema = ("arquivo_id int, codigo string, campo string, original string, recalculado string, "
-              "formula_texto string, celula_origem string, situacao string")
+    schema = ("arquivo_id int, codigo string, campo string, original string, ref_local string, "
+              "recalculado string, formula_texto string, celula_origem string, situacao string, motivo_valor string")
     dados = spark.createDataFrame(linhas, schema=schema)
     (dados.select(F.lit(run_id).alias("execucao_id"), "arquivo_id", "codigo", "campo",
                   F.col("original").cast("decimal(18,4)").alias("valor_armazenado"),
+                  F.col("ref_local").cast("decimal(18,4)").alias("valor_referencia_local"),
                   F.col("recalculado").cast("decimal(18,4)").alias("valor_recalculado"),
-                  "formula_texto", "celula_origem", "situacao")
+                  "formula_texto", "celula_origem", "situacao", "motivo_valor")
      .coalesce(1).write.format("jdbc").options(**cfg.jdbc(), dbtable=STAGING, batchsize=1000)
      .mode("append").save())
 
 
 def _regra(cur, r):
     cur.execute("""
+        UPDATE silver.regra
+        SET versao_catalogo = ?, categoria = ?, classe_padrao = ?, severidade_padrao = ?,
+            titulo = ?, descricao = ?, sugestao = ?, usa_recalculo = ?,
+            como_funciona = ?, por_que_importa = ?, exemplo_pratico = ?
+        WHERE regra_id = ? AND versao = ?
+    """, catalog.CATALOG_VERSION, r.categoria, r.classe, r.severidade, r.titulo,
+        r.descricao, r.sugestao, r.recalculo, r.como_funciona or None, r.por_que_importa or None,
+        r.exemplo_pratico or None, r.id, r.versao)
+    cur.execute("""
         INSERT INTO silver.regra (regra_id, versao, versao_catalogo, categoria, classe_padrao,
-            severidade_padrao, titulo, descricao, sugestao, usa_recalculo)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            severidade_padrao, titulo, descricao, sugestao, usa_recalculo,
+            como_funciona, por_que_importa, exemplo_pratico)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM silver.regra WHERE regra_id = ? AND versao = ?)
     """, r.id, r.versao, catalog.CATALOG_VERSION, r.categoria, r.classe, r.severidade, r.titulo,
-        r.descricao, r.sugestao, r.recalculo, r.id, r.versao)
+        r.descricao, r.sugestao, r.recalculo, r.como_funciona or None, r.por_que_importa or None,
+        r.exemplo_pratico or None, r.id, r.versao)
 
 
 def _gravar_medicao(cur, obra, med, fonte, run_id):
@@ -206,12 +238,16 @@ def _gravar_ocorrencias(cur, obra, res, fontes, ids):
         cur.execute("""
             INSERT INTO silver.ocorrencia (ocorrencia_id, obra_id, medicao_id, regra_id, versao_regra,
               classe, severidade, causa, aba, celula, item_id, campo, descricao, evidencia, valor_original,
-              valor_esperado, diferenca, contabiliza_impacto, sugestao, carga_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              valor_esperado, diferenca, contabiliza_impacto, sugestao, carga_id,
+              por_que_aconteceu, formula_esperada, motivo_formula_ou_valor, valor_referencia_local, celulas_dependentes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, o.id, obra, mid, o.regra, o.versao_regra, o.classe, o.severidade, o.causa, o.aba, o.celula,
             itens.get(o.codigo_item), o.campo or None, o.descricao, o.evidencia or None,
             _contabil(o.valor_original), _contabil(o.valor_esperado), _contabil(o.diferenca),
-            o.contabiliza_impacto, o.sugestao or None, fontes[o.medicao].arquivo.carga_id)
+            o.contabiliza_impacto, o.sugestao or None, fontes[o.medicao].arquivo.carga_id,
+            (o.por_que_aconteceu or None), (o.formula_esperada or None),
+            (o.motivo_formula_ou_valor or None), _contabil(o.valor_referencia_local),
+            (o.celulas_dependentes or None))
         refs = set(o.referencias)
         if _linha(o.celula) is not None:
             refs.add((o.medicao, o.aba, o.celula, "alvo"))
@@ -246,8 +282,10 @@ def _publicar(conn, run_id, res, fontes, n_valores):
     if cur.execute("SELECT COUNT(*) " + juncoes, run_id).fetchone()[0] != n_valores:
         raise ErroSilver("A quantidade de valores tipados diverge dos itens de destino.")
     cur.execute("""
-        INSERT INTO silver.valor_item (item_id, campo, valor_armazenado, valor_recalculado, celula_origem, situacao)
-        SELECT i.item_id, s.campo, s.valor_armazenado, s.valor_recalculado, s.celula_origem, s.situacao
+        INSERT INTO silver.valor_item (item_id, campo, valor_armazenado, valor_referencia_local, valor_recalculado,
+            celula_origem, situacao, motivo_valor)
+        SELECT i.item_id, s.campo, s.valor_armazenado, s.valor_referencia_local, s.valor_recalculado,
+            s.celula_origem, s.situacao, s.motivo_valor
     """ + juncoes, run_id)
     cur.execute("""
         INSERT INTO silver.formula_item (item_id, campo, formula_texto)

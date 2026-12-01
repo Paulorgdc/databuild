@@ -8,8 +8,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import pendulum
-from airflow.exceptions import AirflowFailException, AirflowSkipException
 from airflow.sdk import dag, task
+from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG = logging.getLogger(__name__)
@@ -53,6 +53,10 @@ def executar(script, *args):
 def databuild_pipeline():
     @task(do_xcom_push=False)
     def identificar():
+        """`scripts/orquestrar.py discover`: compara o SHA-256 das planilhas com o que a Bronze já registrou.
+
+        Só lê. Falha sem nova tentativa se houver planilha alterada ou medição nova após a publicação.
+        """
         resumo = executar("orquestrar", "discover")
         LOG.info("Entrada: %s", resumo)
         if not (resumo["novas"] or resumo["registradas"]):
@@ -60,25 +64,33 @@ def databuild_pipeline():
 
     @task(do_xcom_push=False)
     def ingerir_bronze():
+        """`scripts/orquestrar.py bronze`: grava na Bronze somente arquivos inéditos; repetidos não duplicam."""
         resumo = executar("orquestrar", "bronze")
         LOG.info("Bronze: %s", resumo)
 
     @task
     def promover_silver():
+        """`scripts/silver.py run`: trata os dados, aplica as regras e grava a Silver.
+
+        Com os mesmos arquivos e a mesma versão, devolve a execução já existente.
+        """
         resumo = executar("silver", "run", "--json")
         LOG.info("Silver: %s", resumo)
         return resumo["execucao_id"]
 
     @task(do_xcom_push=False)
     def auditar_silver():
+        """`scripts/silver.py verify`: confere a integridade da publicação Silver. Só lê."""
         LOG.info("Auditoria Silver: %s", executar("silver", "verify", "--json"))
 
     @task(do_xcom_push=False)
     def publicar_gold(execucao_id):
+        """`scripts/gold.py run`: publica o modelo estrela da execução Silver recebida."""
         LOG.info("Gold: %s", executar("gold", "run", "--execucao", execucao_id, "--json"))
 
     @task(do_xcom_push=False)
     def reconciliar_gold(execucao_id):
+        """`scripts/gold.py verify`: compara a Gold com a Silver e a Bronze e falha se divergir. Só lê."""
         resumo = executar("gold", "verify", "--json")
         if resumo["execucao_id"] != execucao_id:
             raise AirflowFailException("A reconciliação encontrou outra execução Silver.")

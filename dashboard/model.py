@@ -21,8 +21,14 @@ TABLES = {
         "Categoria": ("categoria_relatorio", T),
         "Serviço": ("servico_relatorio", T),
     }),
-    "Regra": ("dim_regra", {"regra_key": ("regra_key", K), "Regra": ("regra_id", T),
-                            "Título": ("titulo", T)}),
+    "Regra": ("vw_catalogo_regra", {
+        "regra_key": ("regra_key", K), "Regra": ("regra_id", T), "Título": ("titulo", T),
+        "Versão": ("versao", T), "Tipo de verificação": ("categoria_relatorio", T),
+        "O que verifica": ("explicacao", T), "Como funciona": ("como_funciona", T),
+        "Por que é importante": ("por_que_importa", T), "Exemplo prático": ("exemplo_pratico", T),
+        "Classe padrão": ("classe_padrao", T),
+        "Severidade padrão": ("severidade_padrao", T), "Usa recálculo": ("usa_recalculo", B),
+    }),
     "Classe": ("dim_classe", {"classe_key": ("classe_key", K), "classe_codigo": ("classe", T),
                               "Classe": ("rotulo", T)}),
     "Severidade": ("dim_severidade", {"severidade_key": ("severidade_key", K),
@@ -39,12 +45,29 @@ TABLES = {
         **{c: (c, M) for c in ("valor_contrato", "val_med", "val_ac", "saldo",
                                "valor_contrato_recalc", "val_med_recalc", "val_ac_recalc", "saldo_recalc")},
     }),
-    "Ocorrências": ("fact_ocorrencia", {
+    "Ocorrências": ("vw_detalhe_ocorrencia", {
         **{f"{k}_key": (f"{k}_key", K) for k in
            ("medicao", "item", "regra", "classe", "severidade", "causa")},
         "Ocorrência": ("ocorrencia_id", T), "Campo": ("campo", T), "Célula": ("celula", T),
+        "Arquivo": ("arquivo", T), "Aba": ("aba", T), "Linha": ("linha", K),
+        "Item na medição": ("codigo_item", T), "Código de serviço": ("codigo_servico_ref", T),
+        "Categoria na medição": ("categoria_item", T), "Descrição do item": ("descricao_item", T),
+        "Problema encontrado": ("inconsistencia", T), "Como revisar": ("recomendacao", T),
+        "Fórmula original": ("formula_original", T), "Fórmula esperada": ("formula_para_revisao", T),
+        "Base da fórmula esperada": ("base_formula", T),
+        "Valor original": ("valor_original", M), "Original não numérico": ("original_nao_numerico", T),
+        "Recálculo independente": ("valor_recalculado", M), "Referência da regra": ("referencia_regra", M),
+        "Divergência financeira": ("divergencia_financeira", M), "Impacto contabilizado": ("impacto_auditado", M),
+        "Causas raiz": ("causas_raiz", T), "Efeitos em cascata": ("efeitos_cascata", T),
+        "Outras origens": ("outras_origens", T),
         "contabiliza_impacto": ("contabiliza_impacto", B),
         "impacto_contabilizado": ("impacto_contabilizado", M),
+        "Localização": ("localizacao", T), "Por que aconteceu": ("por_que_aconteceu", T),
+        "Fórmula na célula": ("formula_exibida", T), "Fórmula para revisão": ("formula_esperada_exibida", T),
+        "Observação sobre fórmula e valor": ("motivo_exibido", T),
+        "Valor na planilha": ("original_exibido", T), "Valor esperado": ("esperado_exibido", T),
+        "Diferença (original − esperado)": ("diferenca_exibida", T),
+        "Origem do problema": ("causas_exibidas", T), "Células afetadas": ("efeitos_exibidos", T),
     }),
     "Pendências": ("fact_pendencia_valor", {
         "medicao_key": ("medicao_key", K), "item_key": ("item_key", K),
@@ -53,7 +76,47 @@ TABLES = {
     }),
 }
 
+ESPERADO = "([valor_recalculado] ?? [referencia_regra])"
+
+
+def _valor(expressao):
+    """Texto M em pt-BR conforme o campo: percentual, reais ou número."""
+    return f'''if List.Contains({{"qtd_ac", "qtd_ant", "saldo_pct"}}, [campo])
+        then Number.ToText({expressao}, "P2", "pt-BR")
+        else if [campo] <> null and (Text.StartsWith([campo], "val") or [campo] = "saldo")
+        then "R$ " & Number.ToText({expressao}, "N2", "pt-BR")
+        else Number.ToText({expressao}, "N2", "pt-BR")'''
+
+
 REPORT_COLUMNS = {
+    # Textos de leitura; os valores numéricos continuam no modelo para a reconciliação.
+    "Ocorrências": (
+        ("formula_exibida", '[formula_original] ?? "Sem fórmula na célula (valor digitado ou vazio)"', "text"),
+        ("formula_esperada_exibida",
+         '[formula_para_revisao] ?? "Não há fórmula esperada determinável: veja a observação"', "text"),
+        ("original_exibido", f'''if [valor_original] <> null then ({_valor("[valor_original]")})
+            else ([original_nao_numerico] ?? "Sem valor na célula")''', "text"),
+        ("esperado_exibido", f'''if {ESPERADO} = null then "Indeterminável: veja a observação"
+            else ({_valor(ESPERADO)})''', "text"),
+        ("diferenca_exibida", '''if [divergencia_financeira] <> null
+            then "R$ " & Number.ToText([divergencia_financeira], "N2", "pt-BR")
+            else "Sem diferença financeira calculável"''', "text"),
+        ("motivo_exibido", f'''[motivo_formula_ou_valor] ??
+            (if [formula_para_revisao] = null or {ESPERADO} = null then [por_que_aconteceu]
+             else "Compare a fórmula e o valor esperados com a planilha.")''', "text"),
+        ("causas_exibidas", '''if [causas_raiz] = null then "Esta célula é a origem do problema."
+            else Text.Combine(List.Transform(
+                List.Select(Lines.FromText([causas_raiz]), each Text.Trim(_) <> ""),
+                each let p = Text.Split(_, " · ") in
+                    if List.Count(p) >= 4 then p{1} & " · " & List.Last(p) & " — " & p{2} else _), "#(lf)")''', "text"),
+        ("efeitos_exibidos", '''if [celulas_dependentes] <> null
+            then Text.Replace([celulas_dependentes], "; ", "#(lf)")
+            else if [efeitos_cascata] <> null then Text.Combine(List.Transform(
+                List.Select(Lines.FromText([efeitos_cascata]), each Text.Trim(_) <> ""),
+                each let p = Text.Split(_, " · ") in
+                    if List.Count(p) >= 4 then p{1} & " · " & List.Last(p) else _), "#(lf)")
+            else "Nenhuma outra célula afetada registrada."''', "text"),
+    ),
     "Calendário": (("data_relatorio", "if [data_key] = 0 then null else [data]", "nullable date"),),
     "Item": (
         ("categoria_relatorio", '''if [tipo] = "folha" and [codigo_pai] <> null then
@@ -63,6 +126,10 @@ REPORT_COLUMNS = {
         ("servico_relatorio", '''if [tipo] = "folha" then
             [codigo] & " · " & ([descricao] ?? "") else null''', "nullable text"),
     ),
+    "Regra": (("categoria_relatorio", '''Record.FieldOrDefault(
+        [estrutura = "Estrutura", formula = "Fórmulas", aritmetica = "Aritmética",
+         referencia = "Referências", controle = "Controle financeiro",
+         entre_medicoes = "Entre medições", contrato = "Contrato"], [categoria], [categoria])''', "text"),),
     "Pendências": (("situacao_relatorio", '''if [situacao] = "pendente_dados" then "Aguardando dados"
         else if [situacao] = "pendente_contratual" then "Aguardando contrato" else null''', "nullable text"),),
 }
@@ -181,6 +248,10 @@ def write_model(root: Path, server: str, database: str, write_json):
                 text += "\n\t\tsortByColumn: numero"
             if name == "Data":
                 text += "\n\t\tformatString: dd/MM/yyyy"
+            if name in {"Divergência financeira", "Impacto contabilizado"}:
+                text += f"\n\t\tformatString: {MONEY}"
+            if name in {"Valor original", "Recálculo independente", "Referência da regra"}:
+                text += "\n\t\tformatString: #,0.####"
             if name == name.lower():
                 text += "\n\t\tisHidden"
             elements.append(text)

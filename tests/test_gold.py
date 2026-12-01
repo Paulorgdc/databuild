@@ -82,6 +82,37 @@ class GoldSQLServer(unittest.TestCase):
             gold.publicar(self.cfg, EXECUCAO)
         self.assertFalse(any(gold.status(self.cfg)["totais"].values()))
 
+    def test_auditoria_gold_preserva_grao_cadeia_e_permissoes(self):
+        import pyodbc
+
+        gold.publicar(self.cfg, EXECUCAO)
+        with db.sessao("powerbi", self.cfg) as reader:
+            detail = reader.execute("""
+                SELECT COUNT(*), COUNT(DISTINCT ocorrencia_id), COUNT(causas_raiz),
+                       COUNT(efeitos_cascata), COUNT(impacto_auditado), COUNT(formula_para_revisao)
+                FROM gold.vw_detalhe_ocorrencia
+            """).fetchone()
+            self.assertEqual(tuple(detail), (4, 4, 2, 1, 1, 0))
+            self.assertGreater(reader.execute("SELECT COUNT(explicacao) FROM gold.vw_catalogo_regra").fetchone()[0], 0)
+            for source in ("bronze.celula_raw", "silver.ocorrencia"):
+                with self.assertRaises(pyodbc.Error):
+                    reader.execute(f"SELECT TOP (1) * FROM {source}")
+            with self.assertRaises(pyodbc.Error):
+                reader.execute("DELETE FROM gold.fact_ocorrencia WHERE 1 = 0")
+
+    def test_formula_padrao_restringe_modelos_e_converte_enderecos(self):
+        for template, row, column, expected in (
+            ("=TRUNC(R[0]C[-3]*R[0]C[-1],2)", 31, 28, "=TRUNC(Y31*AA31,2)"),
+            ("=R[-1]C[0]+R[0]C[-1]", 31, 28, None),
+            ("='[1]Fonte'!R[0]C[-1]", 31, 28, None),
+            ("=R[0]C[-2]", 31, 2, None),
+        ):
+            with self.subTest(template=template):
+                result = self.conn.execute(
+                    "SELECT gold.ufn_formula_padrao_linha(?, ?, ?)", template, row, column
+                ).fetchone()[0]
+                self.assertEqual(result, expected)
+
     def test_preserva_fatos_preexistentes_e_veta_execucao_legada_ao_pipeline(self):
         self.conn.execute("EXEC gold.usp_carregar_gold")
         self.conn.commit()

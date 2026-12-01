@@ -42,7 +42,9 @@ class Linha:
     armazenado: dict[str, float | None] = field(default_factory=dict)   # valor guardado pelo Excel
     formula: dict[str, str | None] = field(default_factory=dict)
     local: dict[str, float | None] = field(default_factory=dict)        # esperado a partir dos operandos armazenados
+    local_filhos: dict[str, float | None] = field(default_factory=dict) # soma direta dos filhos armazenados (grupos)
     recalc: dict[str, float | None] = field(default_factory=dict)       # esperado a partir das entradas primárias
+    motivo_valor: dict[str, str] = field(default_factory=dict)          # justificativa de zero comprovado ou ausência
 
 
 @dataclass
@@ -91,8 +93,14 @@ class Ocorrencia:
     id: str = ""
     obra_id: str = ""
     versao_regra: str = ""
-    contabiliza_impacto: bool = False    # True só em primárias com diferença financeira
+    contabiliza_impacto: bool = False    # True só em primárias com diferença financeira não sobreposta
     referencias: list[tuple[str, str, str, str]] = field(default_factory=list)
+    valor_referencia_local: float | None = None
+    formula_original: str = ""
+    formula_esperada: str = ""
+    por_que_aconteceu: str = ""
+    motivo_formula_ou_valor: str = ""
+    celulas_dependentes: str = ""
 
     # compatibilidade com a Etapa 01
     @property

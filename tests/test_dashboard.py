@@ -6,7 +6,7 @@ from pathlib import Path
 from dashboard.build import build
 from dashboard.model import MEASURES, MONEY, RELATIONSHIPS, TABLES
 from dashboard.reconcile import COUNT_COLUMNS, dax_query
-from dashboard.report import PAGES, ident
+from dashboard.report import NAVIGATION, PAGES, ident
 
 
 class DashboardTest(unittest.TestCase):
@@ -42,13 +42,14 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(page["displayName"], name)
             visuals = [self.read(v) for v in folder.glob("visuals/*/visual.json")]
             types = {v["visual"]["visualType"] for v in visuals}
-            self.assertTrue({"actionButton", "tableEx", "slicer"}.issubset(types))
+            self.assertTrue({"actionButton", "tableEx"}.issubset(types))
+            self.assertEqual("slicer" in types, key != "detail")
             destinations = {
                 v["visual"]["visualContainerObjects"]["visualLink"][0]["properties"]
                 ["navigationSection"]["expr"]["Literal"]["Value"].strip("'")
-                for v in visuals if v["visual"]["visualType"] == "actionButton"
+                for v in visuals if v["visual"]["visualType"] == "actionButton" and key != "detail"
             }
-            self.assertEqual(destinations, set(order))
+            self.assertEqual(destinations, {ident(k) for k, _, _ in NAVIGATION} if key != "detail" else set())
             for visual in visuals:
                 pos = visual["position"]
                 self.assertLessEqual(pos["x"] + pos["width"], page["width"])
@@ -63,6 +64,23 @@ class DashboardTest(unittest.TestCase):
                         table = expr["Expression"]["SourceRef"]["Entity"]
                         available = MEASURES[table] if kind == "Measure" else TABLES[table][1]
                         self.assertIn(expr["Property"], available)
+
+    def test_drillthrough_targets_the_same_occurrence_column_as_the_register(self):
+        pages = self.report / "pages"
+        detail = self.read(pages / ident("detail") / "page.json")
+        register = self.read(pages / ident("findings") / "visuals" /
+                             ident("findings/register") / "visual.json")
+        fields = [p["field"] for p in register["visual"]["query"]["queryState"]["Values"]["projections"]]
+        self.assertEqual(detail["visibility"], "HiddenInViewMode")
+        binding = detail["pageBinding"]
+        self.assertEqual(binding["type"], "Drillthrough")
+        self.assertEqual(binding["acceptsFilterContext"], "None")
+        parameter, = binding["parameters"]
+        target_filter, = detail["filterConfig"]["filters"]
+        self.assertEqual(parameter["boundFilter"], target_filter["name"])
+        self.assertEqual(parameter["fieldExpr"], target_filter["field"])
+        self.assertEqual(target_filter["field"]["Column"]["Property"], "Localização")
+        self.assertIn(target_filter["field"], fields)
 
     def test_financial_display_and_distinct_chart_series(self):
         money = [(table, name) for table, measures in MEASURES.items()

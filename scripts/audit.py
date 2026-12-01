@@ -1,11 +1,10 @@
-"""CLI do DataBuild (Etapa 02).
+"""CLI do motor de auditoria do DataBuild.
 
   python scripts/audit.py audit [ARQUIVO.xlsx ...] [--data DIR] [--out DIR] [--format csv,json]
   python scripts/audit.py catalog [--out ARQUIVO.json]
-  python scripts/audit.py baseline [--out DIR]     # compara com a Etapa 01 (outputs/baseline_etapa01/)
 
-Sem arquivos, `audit` usa data/MED *.xlsx. As planilhas são abertas só para leitura.
-Saídas ficam em outputs/etapa02/ (ignorado pelo Git).
+Sem arquivos, `audit` usa data/MED *.xlsx. As planilhas são abertas somente para leitura.
+Saídas ficam em outputs/auditoria/ (ignorado pelo Git).
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ from pathlib import Path
 import catalog
 import reader as C
 
-SAIDA = C.OUT / "etapa02"
+SAIDA = C.OUT / "auditoria"
 
 
 def cmd_audit(a) -> int:
@@ -51,11 +50,6 @@ def cmd_catalog(a) -> int:
     return 0
 
 
-def cmd_baseline(a) -> int:
-    import baseline
-    return baseline.main(Path(a.out) if a.out else SAIDA)
-
-
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="audit", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -68,9 +62,6 @@ def main(argv=None) -> int:
     s = sub.add_parser("catalog", help="exporta o catálogo de regras")
     s.add_argument("--out")
     s.set_defaults(fn=cmd_catalog)
-    s = sub.add_parser("baseline", help="compara com a Etapa 01")
-    s.add_argument("--out")
-    s.set_defaults(fn=cmd_baseline)
     a = p.parse_args(argv)
     return a.fn(a)
 

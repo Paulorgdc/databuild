@@ -10,7 +10,7 @@ from dashboard.build import ROOT
 from dashboard.model import MEASURES
 from scripts.db import carregar_env, conectar
 
-REPORT_BASELINE = (6, 306, 111, 91, 47, 40, 17, 62, 2570, 2568, 2)
+REPORT_BASELINE = (2, 77, 25, 42, 8, 2, 0, 4, 160, 160, 0)  # MED 01 e MED 02, catálogo de 35 regras
 COUNT_COLUMNS = (
     "Medições", "Total de ocorrências", "Erros primários", "Cascatas", "Suspeitas",
     "Exceções legítimas", "Validações contratuais", "Impactos contabilizados",
@@ -122,6 +122,39 @@ def dax_query(scopes, names):
     return "EVALUATE UNION(\n" + ",\n".join(rows) + "\n)"
 
 
+def audit_coverage(connection, baseline):
+    row = connection.execute("""
+        SELECT (SELECT COUNT(*) FROM gold.fact_ocorrencia),
+               (SELECT COUNT(*) FROM gold.dim_regra),
+               (SELECT COUNT(explicacao) FROM gold.vw_catalogo_regra),
+               COUNT(*), COUNT(DISTINCT ocorrencia_id), COUNT(inconsistencia), COUNT(recomendacao),
+               COUNT(arquivo), COUNT(linha), COUNT(formula_original), COUNT(formula_para_revisao),
+               COUNT(valor_recalculado), COUNT(causas_raiz), COUNT(efeitos_cascata)
+        FROM gold.vw_detalhe_ocorrencia
+    """).fetchone()
+    facts, rules, explanations, details, unique, descriptions, recommendations, *coverage = row
+    if facts != details or facts != unique:
+        raise ValueError("The audit view differs from the occurrence grain.")
+    if baseline and (rules, explanations, descriptions, recommendations) != (35, 35, facts, facts):
+        raise ValueError("The audited sequence has incomplete rule descriptions or occurrence guidance.")
+    print(f"SQL audit: {details} distinct occurrence details and {explanations}/{rules} explained rules.")
+    return [rules, explanations, details, unique, descriptions, recommendations, *coverage]
+
+
+def desktop_rows(dax, port, desktop_bin):
+    with TemporaryDirectory(prefix="databuild-dax-") as temp:
+        dax_path = Path(temp) / "audit.dax"
+        dax_path.write_text(dax, encoding="utf-8")
+        command = ["powershell.exe", "-NoProfile", "-File", str(ROOT / "query-desktop.ps1"),
+                   "-Port", str(port), "-QueryFile", str(dax_path)]
+        if desktop_bin:
+            command.extend(("-DesktopBin", desktop_bin))
+        result = subprocess.run(command, capture_output=True, timeout=180)
+    if result.returncode:
+        raise ValueError("The local Desktop DAX query failed. Verify the port and the refreshed model.")
+    return json.loads(result.stdout.decode("utf-8", errors="replace"))
+
+
 def reconcile(connection, port, desktop_bin, baseline):
     measurements = connection.execute("""
         SELECT m.numero, m.rotulo, m.periodo_fim_key FROM gold.fact_medicao f
@@ -161,7 +194,7 @@ def reconcile(connection, port, desktop_bin, baseline):
     if set(names) != {name for measures in MEASURES.values() for name in measures}:
         raise ValueError("Reconciliation does not cover all measures.")
     if baseline and tuple(expected[0][name] for name in COUNT_COLUMNS) != REPORT_BASELINE:
-        raise ValueError("The six-measurement SQL baseline differs from the audited Stage 07 counts.")
+        raise ValueError("The two-measurement SQL baseline differs from the audited counts.")
     invalid = connection.execute("""
         SELECT COUNT(*) FROM gold.fact_ocorrencia o
         JOIN gold.dim_classe c ON c.classe_key = o.classe_key
@@ -183,19 +216,10 @@ def reconcile(connection, port, desktop_bin, baseline):
         if row is None or tuple(row) != checks:
             raise ValueError("A measurement differs from the Gold quality view.")
     print(f"SQL: {len(measurements)} measurements, {len(names)} measures, {len(args)} contexts.")
+    coverage = audit_coverage(connection, baseline)
     if port is None:
         return
-    with TemporaryDirectory(prefix="databuild-dax-") as temp:
-        dax_path = Path(temp) / "audit.dax"
-        dax_path.write_text(dax_query(filters, names), encoding="utf-8")
-        command = ["powershell.exe", "-NoProfile", "-File", str(ROOT / "query-desktop.ps1"),
-                   "-Port", str(port), "-QueryFile", str(dax_path)]
-        if desktop_bin:
-            command.extend(("-DesktopBin", desktop_bin))
-        result = subprocess.run(command, capture_output=True, timeout=180)
-    if result.returncode:
-        raise ValueError("The local Desktop DAX query failed. Verify the port and the refreshed model.")
-    actual = json.loads(result.stdout.decode("utf-8", errors="replace"))
+    actual = desktop_rows(dax_query(filters, names), port, desktop_bin)
     indexed = {int(row[0]): row[1:] for row in actual}
     if set(indexed) != set(range(len(expected))) or len(actual) != len(expected):
         raise ValueError("Unexpected context count in the Desktop response.")
@@ -212,13 +236,22 @@ def reconcile(connection, port, desktop_bin, baseline):
     if differences:
         raise ValueError(f"DAX differs from SQL ({len(differences)}): {', '.join(differences)}")
     print(f"Desktop: {len(names) * len(args)} DAX results match SQL, including blanks and zeroes.")
+    columns = ("Problema encontrado", "Como revisar", "Arquivo", "Linha", "Fórmula original",
+               "Fórmula esperada", "Recálculo independente", "Causas raiz", "Efeitos em cascata")
+    counts = ['COUNTROWS(\'Regra\')', 'COUNTA(\'Regra\'[O que verifica])', 'COUNTROWS(\'Ocorrências\')',
+              'DISTINCTCOUNT(\'Ocorrências\'[Ocorrência])',
+              *(f"COUNTA('Ocorrências'[{column}])" for column in columns)]
+    query = "EVALUATE ROW(" + ", ".join(f'"C{i}", COALESCE({count}, 0)' for i, count in enumerate(counts)) + ")"
+    if desktop_rows(query, port, desktop_bin) != [[str(value) for value in coverage]]:
+        raise ValueError("The Desktop audit coverage differs from Gold.")
+    print(f"Desktop audit: {len(coverage)} coverage counts match Gold.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, help="Local Analysis Services port of the refreshed Desktop project")
     parser.add_argument("--desktop-bin", help="Power BI Desktop installation bin directory")
-    parser.add_argument("--baseline", action="store_true", help="Require the audited six-measurement counts")
+    parser.add_argument("--baseline", action="store_true", help="Require the audited two-measurement counts")
     args = parser.parse_args()
     carregar_env()
     conn = None

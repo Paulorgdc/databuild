@@ -64,6 +64,31 @@ def normalize_formula(formula: str, row: int, col: int) -> str:
     return CELL_RE.sub(repl, formula)
 
 
+_R1C1_RE = re.compile(r"R(?:\[(-?\d+)\]|(\d+))C(?:\[(-?\d+)\]|(\d+))")
+
+
+def denormalize_formula(template: str, row: int, col: int) -> str | None:
+    """Reconstrói a fórmula A1 esperada para (row, col) a partir do template relativo R1C1."""
+    if not isinstance(template, str) or not template.startswith("="):
+        return None
+    bad = False
+
+    def repl(m):
+        nonlocal bad
+        dr, r_abs, dc, c_abs = m.groups()
+        r_target = int(r_abs) if r_abs is not None else row + int(dr)
+        c_target = int(c_abs) if c_abs is not None else col + int(dc)
+        if not (1 <= r_target <= 1048576 and 1 <= c_target <= 16384):
+            bad = True
+            return ""
+        c_prefix = "$" if c_abs is not None else ""
+        r_prefix = "$" if r_abs is not None else ""
+        return f"{c_prefix}{get_column_letter(c_target)}{r_prefix}{r_target}"
+
+    out = _R1C1_RE.sub(repl, template)
+    return None if bad else out
+
+
 @dataclass
 class Item:
     row: int
