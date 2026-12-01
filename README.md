@@ -154,9 +154,23 @@ The local publication reconciled six measurements, 720 item facts, 306 findings,
 
 `databuild_pipeline` runs discovery, incremental Bronze ingestion, Silver promotion, Silver audit, Gold publication and Gold reconciliation in that order. The Gold tasks use the exact Silver execution from the same run. Temporary failures get two automatic retries with backoff. A conflicting revision fails discovery and leaves downstream work blocked. Airflow allows one run and one task at a time for this DAG. SQL Server locks coordinate changes to the Bronze manifest with Silver promotion and Gold publication.
 
-### Run locally
+### Start and stop on Windows
 
-Use WSL 2 with Ubuntu 24.04, Python 3.12, Java 17 and ODBC 18. The installer sets up separate virtual environments for Airflow 3.4.0 and PySpark 4.3.0. PostgreSQL 16 keeps Airflow metadata in the dedicated `databuild_airflow` database. Airflow accesses it through a local Unix socket using peer authentication. The pipeline uses the existing `.env.local` through the Windows mount and Microsoft JDBC 13.6.0 for Spark. Run these commands from the project folder in PowerShell.
+With the environment installed, double-click [`airflow/start.bat`](airflow/start.bat). It starts Ubuntu 24.04 on WSL 2, ensures PostgreSQL 16 is ready, loads `airflow/env.sh` and starts the API server, scheduler and DAG processor as `databuild_airflow`. The launcher requires systemd in Ubuntu. It selects the Windows host gateway in WSL NAT mode for the SQL Server connection.
+
+The launcher opens [http://localhost:8080](http://localhost:8080) after the metadata database, scheduler and DAG processor report healthy and the interface responds from Windows. The API binds to `127.0.0.1:8080`. The launcher reuses its running services and keeps the WSL session attached in the background. It starts no new DAG runs. If an Airflow component was started manually under the same Linux account, stop it in the session that launched it before using the launcher.
+
+Double-click [`airflow/stop.bat`](airflow/stop.bat) to stop the DataBuild Airflow services started by the launcher. PostgreSQL, SQL Server, task logs and run history are preserved. The Airflow configuration, local login credentials and task logs live under the Linux `AIRFLOW_HOME`, outside the repository.
+
+For a startup failure, check the component logs from PowerShell.
+
+```powershell
+wsl -d Ubuntu-24.04 -u root --exec journalctl -u 'databuild-airflow-*.service' -n 80 --no-pager
+```
+
+### First-time setup
+
+Use WSL 2 with Ubuntu 24.04, Python 3.12, Java 17 and ODBC 18. The installer sets up separate virtual environments for Airflow 3.4.0 and PySpark 4.3.0. PostgreSQL 16 keeps Airflow metadata in the dedicated `databuild_airflow` database and uses peer authentication over a local Unix socket. The pipeline uses `.env.local` through the Windows mount and Microsoft JDBC 13.6.0 for Spark. Run these commands from the project folder in PowerShell when preparing a new environment.
 
 ```powershell
 wsl --list --verbose
@@ -164,30 +178,20 @@ wsl --list --verbose
 wsl --install -d Ubuntu-24.04 --no-launch --web-download
 wsl -d Ubuntu-24.04 -u root --exec bash ./airflow/install-ubuntu.sh
 wsl -d Ubuntu-24.04 -u databuild_airflow --exec bash ./airflow/install.sh
-wsl -d Ubuntu-24.04 -u databuild_airflow
 ```
 
-In Ubuntu, use the Windows host address from the default route when WSL is in NAT mode and SQL Server listens on TCP 1433. With mirrored networking, use IPv4 loopback or the address already set in `.env.local`. If PostgreSQL is stopped after a WSL restart, run `wsl -d Ubuntu-24.04 -u root --exec /usr/sbin/service postgresql start` from PowerShell.
+### Inspect the DAG
+
+Open Ubuntu from the project folder using `wsl -d Ubuntu-24.04 -u databuild_airflow`. The following checks are read-only.
 
 ```bash
-# In NAT mode, set this before starting the Airflow services.
-export DATABUILD_SQL_HOST="$(ip -4 route show default | awk 'NR==1 { print $3 }')"
 source ./airflow/env.sh
 airflow db check
-airflow standalone >>"$AIRFLOW_HOME/standalone.log" 2>&1
-```
-
-Airflow listens on `127.0.0.1:8080`. The local auth manager stores its generated password, and Airflow writes task logs and configuration, under the Linux `AIRFLOW_HOME` outside the repository. Start a second Ubuntu shell as the same account to operate the DAG.
-
-```bash
-source ./airflow/env.sh
+airflow dags list
 airflow dags list-import-errors
-airflow dags unpause databuild_pipeline
-airflow dags trigger databuild_pipeline --run-id manual-verification
-airflow tasks states-for-dag-run databuild_pipeline manual-verification
 ```
 
-The DAG defaults to manual runs. Set `DATABUILD_SCHEDULE` to a cron expression, for example `0 6 * * *`, before starting Airflow to enable scheduling in `America/Cuiaba`. Past schedules are skipped. Monitor task states, retries and verification counts in Airflow. For a failed load, consult the existing Bronze or Silver status CLI and the local SQL Server logs, then let the scheduler retry or trigger a new run after resolving the cause.
+To run the pipeline, explicitly trigger `databuild_pipeline` in the interface when the inputs and database target have been checked. Monitor task states, retries and verification counts in Airflow. For a failed load, consult the existing Bronze or Silver status CLI and the local SQL Server logs, then let the scheduler retry or trigger a new run after resolving the cause.
 
 ### Incremental ingestion and sequence changes
 

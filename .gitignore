@@ -1,5 +1,6 @@
 # Dados e documentos confidenciais: nunca versionar (repositório público; sem exceções)
 /data/
+/GUIA-ESTUDO-DATABUILD.md
 # Power BI: versionar somente os autores do projeto, nunca saídas do Desktop.
 /dashboard/*
 !/dashboard/.gitkeep

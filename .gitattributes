@@ -1,1 +1,2 @@
 * text=auto eol=lf
+airflow/*.bat text eol=crlf
