@@ -28,38 +28,34 @@ Apache Airflow runs six tasks in the `databuild_pipeline` DAG.
 
 Power BI imports Gold through a read-only SQL login. The dashboard compares recorded and recalculated totals, shows deviations and lets the reader trace individual findings. The semantic model and report can be generated from the code in [dashboard/](dashboard/).
 
-## Public sample workbooks
+## Measurement workbooks
 
-- [MED 01.xlsx](examples/measurements/MED%2001.xlsx) and [MED 02.xlsx](examples/measurements/MED%2002.xlsx) open normally in Excel. Descriptions use generic terms such as *Placa* and *Piso*. The copies retain the numerical values and formulas and omit identifying text, identifying graphics and document metadata.
+- [MED 01.xlsx](measurements/MED%2001.xlsx) and [MED 02.xlsx](measurements/MED%2002.xlsx) open normally in Excel. Descriptions use generic terms such as *Placa* and *Piso*. The copies retain the numerical values and formulas and omit identifying text, identifying graphics and document metadata.
+- Generic service references preserve the distinctions the audit uses when comparing prices and units.
 - The worksheets and workbook structure are password-protected against editing. Anyone can open the files and read their contents.
-- Private originals can be stored as AES-256-GCM files in the ignored `data/` folder. The reader authenticates and decrypts those files in memory. Credentials, keys, backups, derived exports and Power BI files containing imported data are local.
 
 ## Run locally
 
 The reference setup uses Python 3.14, SQL Server Express, ODBC Driver 18, an isolated Airflow environment on Linux or WSL 2, and Power BI Desktop. Airflow stores its orchestration metadata in PostgreSQL. SQL Server stores all three data layers.
 
 ```powershell
-python -m venv .venv
-.venv/Scripts/python.exe -m pip install -r requirements-silver.txt
-.venv/Scripts/python.exe database/setup/install_silver.py
+python database/setup/install_silver.py
 .venv/Scripts/python.exe scripts/dbadmin.py init-env
 .venv/Scripts/python.exe scripts/dbadmin.py migrate
 .venv/Scripts/python.exe scripts/dbadmin.py provision
 ```
 
-`requirements.txt` covers the core Python workflow. `requirements-silver.txt` includes it and adds PySpark and the SQL migration parser used by the test suite. The operating-system setup scripts are in [database/setup/](database/setup/) and [airflow/](airflow/).
+`requirements.txt` installs the Python pipeline, PySpark and the SQL migration parser used by the test suite. Operating-system setup scripts are in [database/setup/](database/setup/) and [airflow/](airflow/).
 
 Database creation lives in `000_create_database.sql`. The remaining versioned SQL steps are grouped in [schema.sql](database/migrations/schema.sql), with the original checksums kept for existing installations.
 
-Use a separate demonstration database when importing the public copies into an existing installation. Point `DATABUILD_INPUT_DIR` at `examples/measurements` for the Airflow worker, using an absolute path in its operating system. In PowerShell you can test the public input reader directly.
+The DAG reads `measurements/` by default. If an existing database contains a different set of workbooks, configure a fresh database for these measurements. The optional `DATABUILD_INPUT_DIR` setting takes an absolute path on the Airflow worker's operating system. In PowerShell you can test the input reader directly.
 
 ```powershell
-.venv/Scripts/python.exe scripts/ingest.py batch --pasta examples/measurements --dry-run --json
+.venv/Scripts/python.exe scripts/ingest.py batch --dry-run --json
 ```
 
 With Airflow configured, run the `databuild_pipeline` DAG. The local Windows launcher opens `http://127.0.0.1:8080`.
-
-For private inputs, the default key path is `%LOCALAPPDATA%\DataBuild\measurement.key` on Windows and `~/.config/databuild/measurement.key` on Linux. To use a different path, set `DATABUILD_MEASUREMENT_KEY_FILE` outside the checkout. Keep a private backup of the key and the original names of the encrypted files.
 
 After Gold has been published, generate the Power BI project, open it in Power BI Desktop and refresh with the reporting login.
 
@@ -68,17 +64,18 @@ After Gold has been published, generate the Power BI project, open it in Power B
 Invoke-Item dashboard/local/Gold/DataBuild.pbip
 ```
 
-Run `.venv/Scripts/python.exe -m unittest discover -s tests` to check the code. Tests that require private inputs or a configured database skip when the corresponding dependency is unavailable.
+Run `.venv/Scripts/python.exe -m unittest discover -s tests` to check the code. SQL Server integration tests require a configured database.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
-| `scripts/` | Input protection, ingestion, recalculation, validation and publication |
+| `scripts/` | Ingestion, recalculation, validation and publication |
 | `database/` | SQL Server schema, migrations, roles and setup |
 | `airflow/` | Orchestration, environment setup and local launchers |
 | `dashboard/` | Power BI report and semantic model generators and reconciliation |
-| `examples/measurements/` | Two readable, editing-protected sample workbooks |
+| `measurements/` | Two readable, editing-protected workbooks |
+| `presentation/` | [DataBuild PowerPoint poster](presentation/DataBuild.pptx) |
 | `tests/` | Unit and integration tests |
 
 The standalone audit command writes optional exports under `.runtime/auditoria/`.

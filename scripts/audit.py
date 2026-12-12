@@ -3,7 +3,7 @@
   python scripts/audit.py audit [ARQUIVO.xlsx ...] [--data DIR] [--out DIR] [--format csv,json]
   python scripts/audit.py catalog [--out ARQUIVO.json]
 
-Sem arquivos, `audit` descobre as medições em data/. As planilhas são abertas somente para leitura.
+Sem arquivos, `audit` descobre as medições em measurements/. As planilhas são abertas somente para leitura.
 Saídas opcionais ficam em .runtime/auditoria/ (ignorado pelo Git).
 """
 from __future__ import annotations
@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 
 import catalog
-import measurements
 import reader as C
 
 SAIDA = C.OUT / "auditoria"
@@ -32,8 +31,8 @@ def cmd_audit(a) -> int:
         return 2
     try:
         res = engine.audit_batch(paths)
-    except measurements.MeasurementError as exc:
-        print(str(exc), file=sys.stderr)
+    except OSError:
+        print("Não foi possível ler uma das planilhas.", file=sys.stderr)
         return 2
     out = Path(a.out) if a.out else SAIDA
     export.exportar(res, out, tuple(x.strip() for x in a.format.split(",")))

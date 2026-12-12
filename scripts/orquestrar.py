@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory
 
 import db
 import ingest
-import measurements
 import reader
 
 
@@ -79,7 +78,7 @@ def descobrir(conn, entrada):
         SELECT CASE WHEN EXISTS (SELECT 1 FROM silver.medicao)
                       OR EXISTS (SELECT 1 FROM gold.publicacao) THEN 1 ELSE 0 END
     """).fetchone()[0]
-    return planejar([(p, measurements.sha256(p)) for p in arquivos], registros, selada)
+    return planejar([(p, reader.file_sha256(p)) for p in arquivos], registros, selada)
 
 
 def carregar_bronze(cfg, entrada):
@@ -102,7 +101,7 @@ def carregar_bronze(cfg, entrada):
                 for caminho, sha in novas:
                     copia = Path(tmp) / caminho.name
                     shutil.copy2(caminho, copia)
-                    if measurements.sha256(copia) != sha:
+                    if reader.file_sha256(copia) != sha:
                         raise ErroOrquestracao("A entrada mudou durante a ingestão. Tente novamente.")
                     copias.append(copia)
                 destino = ingest.Ingestor(conn, log=lambda *_: None, sequencia_bloqueada=True)
@@ -131,7 +130,7 @@ def main(argv=None):
     except RevisaoPendente as exc:
         print(str(exc), file=sys.stderr)
         return 3
-    except (ErroOrquestracao, measurements.MeasurementError) as exc:
+    except ErroOrquestracao as exc:
         print(str(exc), file=sys.stderr)
         return 2
     except Exception as exc:

@@ -462,7 +462,7 @@ def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-@unittest.skipUnless(len(MEDS) >= 2, "planilhas MED *.xlsx ausentes em data/ (confidenciais, não versionadas)")
+@unittest.skipUnless(len(MEDS) >= 2, "planilhas MED *.xlsx ausentes em measurements/")
 class IntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -473,7 +473,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual([m.id for m in self.res.medicoes], ["MED 01", "MED 02"])
         self.assertEqual(self.antes, {p: sha(p) for p in MEDS})
         self.assertEqual({m.arquivo_sha256 for m in self.res.medicoes},
-                         {C.measurements.sha256(p) for p in MEDS})
+                         {C.file_sha256(p) for p in MEDS})
 
     def test_percentuais_primarios_tem_esperado_sem_impacto(self):
         alvo = [o for o in self.res.ocorrencias
@@ -544,7 +544,7 @@ class IntegrationTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-@unittest.skipUnless(len(MEDS) >= 2, "planilhas MED *.xlsx ausentes em data/")
+@unittest.skipUnless(len(MEDS) >= 2, "planilhas MED *.xlsx ausentes em measurements/")
 class MutationEngineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -621,7 +621,7 @@ class MutationEngineTests(unittest.TestCase):
         self.assertIn(("item_incluido_entre_medicoes", novo.codigo), r)
 
     def test_mutacoes_nao_alteram_originais(self):
-        self.assertEqual(C.measurements.sha256(MEDS[0]), self.meds[0].arquivo_sha256)
+        self.assertEqual(C.file_sha256(MEDS[0]), self.meds[0].arquivo_sha256)
 
 
 if __name__ == "__main__":

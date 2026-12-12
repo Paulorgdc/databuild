@@ -2,7 +2,6 @@
 /data/
 /GUIA-ESTUDO-DATABUILD.md
 /GUIA-OPERACIONAL-DATABUILD.md
-/presentation/
 # Power BI: versionar somente os autores do projeto, nunca saídas do Desktop.
 /dashboard/*
 !/dashboard/build.py
@@ -22,8 +21,10 @@
 # anexos de extensão, fotos de campo e referências com dados pessoais
 reference/
 *.xlsx
-!/examples/measurements/MED 01.xlsx
-!/examples/measurements/MED 02.xlsx
+!/measurements/MED 01.xlsx
+!/measurements/MED 02.xlsx
+/presentation/*
+!/presentation/DataBuild.pptx
 *.xlsm
 *.xls
 *.xlsb

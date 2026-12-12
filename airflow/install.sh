@@ -17,7 +17,7 @@ python3 -m venv "$airflow_runtime/pipeline-venv"
 "$airflow_runtime/airflow-venv/bin/python" -m pip install --disable-pip-version-check \
     "apache-airflow[postgres]==$airflow_version" \
     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-$airflow_version/constraints-$python_version.txt"
-"$DATABUILD_PIPELINE_PYTHON" -m pip install --disable-pip-version-check -r "$project_root/requirements-silver.txt"
+"$DATABUILD_PIPELINE_PYTHON" -m pip install --disable-pip-version-check -r "$project_root/requirements.txt"
 if [[ ! -s "$DATABUILD_JDBC_JAR" ]]; then
     jar=mssql-jdbc-13.6.0.jre11.jar
     expected_jar="$project_root/.runtime/$jar"

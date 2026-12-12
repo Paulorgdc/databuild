@@ -375,10 +375,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("comando", choices=("run", "status", "verify"))
     parser.add_argument("--json", action="store_true", help="saída compacta para automação")
-    parser.add_argument("--comparar-etapa02", action="store_true", help="em verify, compara com a referência local")
     args = parser.parse_args(argv)
-    if args.comparar_etapa02 and args.comando != "verify":
-        parser.error("--comparar-etapa02 exige verify")
     db.carregar_env()
     try:
         cfg = db.Config.do_ambiente()
@@ -389,7 +386,7 @@ def main(argv=None):
             resultado = status(cfg)
         else:
             import silver_verify
-            resultado = silver_verify.verificar(cfg, args.comparar_etapa02)
+            resultado = silver_verify.verificar(cfg)
         print(json.dumps(resultado, ensure_ascii=False, default=str, indent=None if args.json else 2))
         return 0 if resultado.get("ok", True) else 1
     except ErroSilver as exc:

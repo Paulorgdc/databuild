@@ -56,7 +56,7 @@ def main():
     python = ROOT / ".venv" / "Scripts" / "python.exe"
     if not python.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(ROOT / ".venv")], check=True)
-    subprocess.run([str(python), "-m", "pip", "install", "-r", str(ROOT / "requirements-silver.txt")], check=True)
+    subprocess.run([str(python), "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")], check=True)
     subprocess.run([str(JAVA_HOME / "bin" / "java.exe"), "-version"], check=True)
     subprocess.run([str(python), "-c", "import pyspark, pandas; print(pyspark.__version__, pandas.__version__)"],
                    check=True)

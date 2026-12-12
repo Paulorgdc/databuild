@@ -213,7 +213,7 @@ class SyntheticZeroRulesTests(unittest.TestCase):
 MEDS = C.med_files()
 
 
-@unittest.skipUnless(MEDS, "planilhas MED *.xlsx ausentes em data/ (dados confidenciais, não versionados)")
+@unittest.skipUnless(MEDS, "planilhas MED *.xlsx ausentes em measurements/")
 class MutationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -221,7 +221,7 @@ class MutationTests(unittest.TestCase):
         cls.m0 = C.load(cls.src)
         cls.kind, cls.leaves_of, cls.sections_of, cls.lotes = D.classify_rows(cls.m0)
         from io import BytesIO
-        wb = C.openpyxl.load_workbook(BytesIO(C.measurements.read(cls.src)))
+        wb = C.openpyxl.load_workbook(BytesIO(cls.src.read_bytes()))
         content = BytesIO()
         wb.save(content)
         wb.close()
@@ -237,7 +237,7 @@ class MutationTests(unittest.TestCase):
 
     def _mutate(self, name, fn):
         from io import BytesIO
-        wb = C.openpyxl.load_workbook(BytesIO(C.measurements.read(self.src)))
+        wb = C.openpyxl.load_workbook(BytesIO(self.src.read_bytes()))
         ws = wb[C.MAIN_SHEET]
         rng = random.Random(20261124)
         target = fn(ws, self.m0, self.kind, self.leaves_of, self.sections_of, rng)

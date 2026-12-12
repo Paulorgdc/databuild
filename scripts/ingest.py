@@ -1,6 +1,6 @@
 """Ingestão das medições Excel na camada Bronze do SQL Server (Etapa 04).
 
-    python scripts/ingest.py file <arquivo.xlsx.enc>  # ingere um arquivo
+    python scripts/ingest.py file <arquivo.xlsx>      # ingere um arquivo
     python scripts/ingest.py batch [--pasta data]     # ingere as medições da pasta
     python scripts/ingest.py status                   # lotes, arquivos e totais armazenados
     python scripts/ingest.py log [--carga N]          # log de processamento
@@ -32,7 +32,6 @@ from pathlib import Path
 import pyodbc
 
 import build
-import measurements
 import db
 import export
 import reader as C
@@ -150,7 +149,7 @@ def _celula(cel, cel_valor) -> tuple | None:
 def extrair_celulas(caminho: Path, content: bytes | None = None) -> list[AbaExtraida]:
     """Lê todas as abas (fórmulas e valores armazenados) somente para leitura."""
     if content is None:
-        content = measurements.read(caminho)
+        content = caminho.read_bytes()
     wb, wv = C.workbooks(content)
     abas: list[AbaExtraida] = []
     for i, ws in enumerate(wb.worksheets):
@@ -197,7 +196,7 @@ def extrair_estruturado(caminho: Path, content: bytes | None = None) -> dict[str
 def extrair(caminho: Path | str, estruturado: bool = True) -> Extracao:
     p = Path(caminho)
     st = p.stat()
-    content = measurements.read(p)
+    content = p.read_bytes()
     return Extracao(p, hashlib.sha256(content).hexdigest(), p.name, len(content),
                     dt.datetime.fromtimestamp(st.st_mtime), C.label_of(p), extrair_celulas(p, content),
                     extrair_estruturado(p, content) if estruturado else {})
@@ -426,7 +425,7 @@ def verificar(cfg: db.Config | None = None, pasta: Path | None = None, log=print
     pasta = pasta or C.DATA
     locais = {}
     for p in C.med_files(pasta):
-        locais.setdefault(measurements.sha256(p), p)
+        locais.setdefault(C.file_sha256(p), p)
     div: list[str] = []
     relatorio: list[dict] = []
     with db.sessao("pipeline", cfg) as conn:
@@ -456,7 +455,7 @@ def verificar(cfg: db.Config | None = None, pasta: Path | None = None, log=print
             origem = locais.get(sha)
             if origem is not None:
                 confrontado = True
-                conteudo = measurements.read(origem)
+                conteudo = origem.read_bytes()
                 if hashlib.sha256(conteudo).hexdigest() != sha:
                     ruins.append("SHA-256 do arquivo mudou")
                 orig = extrair_celulas(origem, conteudo)

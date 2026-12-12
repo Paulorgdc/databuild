@@ -2,7 +2,7 @@
 
 Usam somente planilhas sintéticas geradas em diretório temporário e um banco descartável
 `databuild_test_<aleatório>`; as medições reais e o banco real `databuild` nunca são tocados.
-Há um teste adicional (pulado se `data/` não existir) que confere que a leitura não altera os originais.
+Há um teste que confere que a leitura não altera as planilhas em `measurements/`.
 Rodar: python -m unittest tests.test_ingest -v   (a partir da raiz) ou via `unittest discover -s tests`.
 """
 from __future__ import annotations

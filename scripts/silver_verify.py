@@ -1,11 +1,8 @@
-"""Conferências da Silver e comparação opcional com artefatos locais da Etapa 02."""
+"""Conferências da integridade da Silver e da rastreabilidade até a Bronze."""
 
-import csv
-from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
 
 import db
-import reader
 
 CHECAGENS = {
     "medicoes_sem_origem": """
@@ -60,36 +57,7 @@ CHECAGENS = {
 }
 
 
-def _csv(path):
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        return list(csv.DictReader(stream))
-
-
-def _comparar(reais):
-    caminho_ref = reader.OUT / "auditoria" / "ocorrencias.csv"
-    if not caminho_ref.is_file():
-        return {"referencia": 0, "pareadas_por_id": 0, "somente_local": 0, "somente_silver": len(reais),
-                "campos_divergentes": {}}
-    base = _csv(caminho_ref)
-    orig = {o["ocorrencia_id"]: o for o in base}
-    atuais = {o[0]: o[1:] for o in reais}
-    ambos = orig.keys() & atuais.keys()
-    campos = ("medicao_id", "regra", "versao_regra", "aba", "celula", "classe", "severidade", "causa",
-              "contabiliza_impacto", "valor_original", "valor_esperado", "diferenca")
-
-    def valor(o, k):
-        if k == "contabiliza_impacto":
-            return o[k] == "True"
-        if k in ("valor_original", "valor_esperado", "diferenca"):
-            return Decimal(o[k]) if o[k] else None
-        return o[k]
-
-    diferencas = Counter(k for i in ambos for k, x in zip(campos, atuais[i]) if x != valor(orig[i], k))
-    return {"referencia": len(base), "pareadas_por_id": len(ambos), "somente_local": len(orig.keys() - ambos),
-            "somente_silver": len(atuais.keys() - ambos), "campos_divergentes": dict(diferencas)}
-
-
-def verificar(cfg, comparar=False):
+def verificar(cfg):
     with db.sessao("pipeline", cfg) as c:
         erros = {k: c.execute(sql).fetchone()[0] for k, sql in CHECAGENS.items()}
         valores = c.execute("""
@@ -105,19 +73,13 @@ def verificar(cfg, comparar=False):
             original = Decimal(raw).quantize(Decimal(".0001"), rounding=ROUND_HALF_UP) if tipo == "numero" else None
             originais += (armazenado == original and formula == raw_formula and bool(celula and situacao))
         erros["valores_ou_formulas_divergentes"] = len(valores) - originais
-        ocorrencias = c.execute("""
-            SELECT o.ocorrencia_id, m.rotulo, o.regra_id, o.versao_regra, o.aba, o.celula,
-                   o.classe, o.severidade, o.causa, o.contabiliza_impacto, o.valor_original,
-                   o.valor_esperado, o.diferenca
-            FROM silver.ocorrencia o JOIN silver.medicao m ON m.medicao_id=o.medicao_id
-        """).fetchall()
+        ocorrencias, com_impacto = c.execute("""
+            SELECT COUNT(*), COUNT(CASE WHEN contabiliza_impacto = 1 THEN 1 END)
+            FROM silver.ocorrencia
+        """).fetchone()
         arquivos, medicoes = c.execute("""
             SELECT (SELECT COUNT(*) FROM bronze.arquivo), (SELECT COUNT(*) FROM silver.medicao)
         """).fetchone()
-    r = {"ok": bool(valores) and arquivos == medicoes and not any(erros.values()), "arquivos_bronze": arquivos,
-         "medicoes_silver": medicoes, "valores_conferidos": originais, "ocorrencias": len(ocorrencias),
-         "primarias_com_impacto": sum(o[9] for o in ocorrencias), "divergencias": erros}
-    if comparar:
-        r["referencia_local"] = _comparar(ocorrencias)
-        r["ok"] = r["ok"] and not r["referencia_local"]["campos_divergentes"]
-    return r
+    return {"ok": bool(valores) and arquivos == medicoes and not any(erros.values()), "arquivos_bronze": arquivos,
+            "medicoes_silver": medicoes, "valores_conferidos": originais, "ocorrencias": ocorrencias,
+            "primarias_com_impacto": com_impacto, "divergencias": erros}
