@@ -1,6 +1,6 @@
 # 🏗️ DATABUILD: business intelligence for detecting and preventing errors in construction measurements
 
-[![Category](https://img.shields.io/badge/Category-Data%20Portfolio-e0004d)](#) [![Stack](https://img.shields.io/badge/Stack-Airflow%20%7C%20SQL%20Server%20%7C%20Power%20BI-0078d4)](#) [![License](https://img.shields.io/badge/License-Proprietary-76b900)](LICENSE)
+[![Category](https://img.shields.io/badge/CATEGORY-ACADEMIC%20PROJECT-e0004d?style=for-the-badge)](#) [![UNIVAG](https://img.shields.io/badge/UNIVAG-PROJETO%20INTEGRADOR%20EXTENSIONISTA-00c8ff?style=for-the-badge)](#) [![License](https://img.shields.io/badge/LICENSE-PROPRIETARY-76b900?style=for-the-badge)](#)
 
 DataBuild is a portfolio project on processing and auditing data from public works. It takes two Excel measurement workbooks from a flooring project, **MED 01** and **MED 02**, and turns them into a Power BI dashboard. The pipeline validates the measurements, recalculates totals and traces discrepancies back to their source cells.
 
