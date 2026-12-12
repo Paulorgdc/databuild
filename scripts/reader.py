@@ -6,6 +6,8 @@ cabeçalhos, pelo conteúdo das colunas e pelos códigos hierárquicos de item
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import re
 import warnings
 from dataclasses import dataclass, field
@@ -14,11 +16,13 @@ from pathlib import Path
 import openpyxl
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+import measurements
+
 warnings.filterwarnings("ignore", message="Cannot parse header or footer")
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
-OUT = ROOT / "outputs"
+OUT = ROOT / ".runtime"
 MED_GLOB = "MED *.xlsx"
 
 MAIN_SHEET = "Resumo Medição"
@@ -34,7 +38,8 @@ def label_of(path: Path) -> str:
 
 
 def med_files(folder: Path | None = None) -> list[Path]:
-    return sorted((folder or DATA).glob(MED_GLOB))
+    base = folder or DATA
+    return sorted([*base.glob(MED_GLOB), *base.glob(f"MED *{measurements.ENCRYPTED_SUFFIX}")])
 
 
 def is_formula(v) -> bool:
@@ -194,10 +199,22 @@ def build_items(ws, item_col: str, first_row: int, last_row: int) -> dict[str, I
     return items
 
 
-def load(path: Path) -> Med:
-    wb = openpyxl.load_workbook(path)  # fórmulas
-    wv = openpyxl.load_workbook(path, data_only=True)  # valores armazenados
-    return das_abas(label_of(path), wb, wv, path)
+def workbooks(content: bytes):
+    """Abre fórmulas e cache do Excel a partir da mesma cópia em memória."""
+    wb = openpyxl.load_workbook(io.BytesIO(content))
+    try:
+        wv = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    except Exception:
+        wb.close()
+        raise
+    return wb, wv
+
+
+def load(path: Path, content: bytes | None = None) -> Med:
+    if content is None:
+        content = measurements.read(path)
+    wb, wv = workbooks(content)
+    return das_abas(label_of(path), wb, wv, path, hashlib.sha256(content).hexdigest())
 
 
 def das_abas(label, wb, wv, path=None, arquivo_sha256=None) -> Med:

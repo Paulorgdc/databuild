@@ -96,7 +96,7 @@ class Page:
             })
         write_json(root / "page.json", page)
         self.banner("header", (0, 0, W, 120), NAVY, [
-            ("DataBuild  /  Construtora Horizontes", 15, "#A5DCD5"),
+            ("DataBuild  /  Auditoria de medições", 15, "#A5DCD5"),
             (title, 31, WHITE), (description, 15, "#D7E5EF"),
         ])
         if key == "detail":

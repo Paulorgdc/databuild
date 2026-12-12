@@ -1,143 +1,86 @@
 # 🏗️ DATABUILD: business intelligence for detecting and preventing errors in construction measurements
 
-A local data pipeline that finds formula, aggregation, financial-consistency and continuity errors in monthly construction measurement workbooks, and explains each one down to the cell.
+[![Category](https://img.shields.io/badge/Category-Data%20Portfolio-e0004d)](#) [![Stack](https://img.shields.io/badge/Stack-Airflow%20%7C%20SQL%20Server%20%7C%20Power%20BI-0078d4)](#) [![License](https://img.shields.io/badge/License-Proprietary-76b900)](LICENSE)
 
-[![Category](https://img.shields.io/badge/CATEGORY-ACADEMIC%20PROJECT-e0004d?style=for-the-badge)](#) [![UNIVAG](https://img.shields.io/badge/UNIVAG-PROJETO%20INTEGRADOR%20EXTENSIONISTA-00c8ff?style=for-the-badge)](#) [![License](https://img.shields.io/badge/LICENSE-PROPRIETARY-76b900?style=for-the-badge)](#)
+DataBuild is a portfolio project on processing and auditing data from public works. It takes two Excel measurement workbooks from a flooring project, **MED 01** and **MED 02**, and turns them into a Power BI dashboard. The pipeline validates the measurements, recalculates totals and traces discrepancies back to their source cells.
 
----
+## From Excel to Power BI
 
-## Overview
-
-Monthly measurements of a construction job are kept in Excel workbooks full of hierarchical items, formulas and accumulated balances. A single missing term in a sum, a typed-over formula or a broken link silently distorts what is measured and invoiced. DataBuild detects these errors with generic, structure-based rules (not per-cell checks and not by trusting highlighted cells), recalculates the values independently and separates the cell that causes a problem from the cells that only inherit it.
-
-**DataBuild** is the group and project name. It was developed for the *Projeto Integrador e Extensionista* (6th semester of Software Engineering, UNIVAG), theme *Implementação de Inteligência de Negócios*, under the title **Aplicação de Inteligência de Negócios na Detecção e Prevenção de Erros em Medições de Obras**. The case study is a floor-laying job of the fictitious company **Construtora Horizontes**.
-
-The current scope is two consecutive measurements, **MED 01 and MED 02**.
-
----
-
-## Deliverables
-
-| What | Where |
-|---|---|
-| Workbook reader and standard data model | `scripts/reader.py`, `scripts/model.py`, `scripts/build.py` |
-| Versioned rule catalog (35 rules) with explanations and examples | `scripts/catalog.py` |
-| Structural, formula, reference and control detectors | `scripts/rules.py` |
-| Independent sequential recalculation, primary errors and cascades | `scripts/recalc.py`, `scripts/engine.py` |
-| Cross-measurement rules | `scripts/compare.py` |
-| Local audit and CSV/JSON export | `scripts/audit.py`, `scripts/export.py` |
-| SQL Server schema (`bronze`, `silver`, `gold`, roles) | `database/migrations/` |
-| Environment installers | `database/setup/`, `airflow/install*.sh` |
-| Connection layer and database administration | `scripts/db.py`, `scripts/dbadmin.py` |
-| Bronze ingestion, Silver processing, Gold publication | `scripts/ingest.py`, `scripts/silver.py`, `scripts/gold.py` |
-| Airflow DAG, Windows launchers and incremental intake | `airflow/`, `scripts/orquestrar.py` |
-| Power BI project generator and reconciliation | `dashboard/` |
-| Unit, integration, mutation and live SQL Server tests | `tests/` |
-
-The repository is public, but the code is proprietary. Workbooks (`data/`), derived results (`outputs/`), extension records (`reference/`), the generated report (`dashboard/local/`), the operating guide, the presentation and credentials (`.env.local`) are kept locally and are never versioned. The company is identified publicly only as **Construtora Horizontes**.
-
----
-
-## Architecture
-
-```
-Excel → Bronze → Silver → Gold → Power BI
-             (orchestrated by Apache Airflow)
+```mermaid
+flowchart LR
+    A["MED 01 and MED 02 · Excel"] --> B["Apache Airflow · databuild_pipeline"]
+    B --> C["Bronze · SQL Server"]
+    C --> D["Silver · PySpark and SQL Server"]
+    D --> E["Gold · SQL Server"]
+    E --> F["Power BI Desktop · import"]
 ```
 
-| Component | Role |
+Apache Airflow runs six tasks in the `databuild_pipeline` DAG.
+
+| Task | What it does |
 |---|---|
-| Python, openpyxl | Read-only extraction of cells, formulas, cached values and error markers |
-| Pandas, PySpark | Silver treatment: JDBC extraction, typed staging and normalization |
-| SQL Server 2022 Express | `databuild` database with three schemas and two roles |
-| Bronze | Raw workbook data and load history, deduplicated by SHA-256 |
-| Silver | Typed values, independent recalculation, findings, causes and cascades; a published sequence is immutable |
-| Gold | Star schema with dimensions, four facts and explanatory views |
-| Apache Airflow 3.4.0 (WSL 2, Ubuntu 24.04, PostgreSQL 16 metadata) | Six-task DAG |
-| Power BI Desktop (PBIP) | Six pages, import from Gold with a read-only login |
+| `identificar` | Discovers measurements and compares the SHA-256 of their original Excel bytes with the Bronze manifest. |
+| `ingerir_bronze` | Records new inputs, their worksheets, formulas, cached values, error markers and cell addresses. Repeated content is skipped. |
+| `promover_silver` | Rebuilds the measurement hierarchy, recalculates values and applies the 35 business rules. Findings carry their source location and distinguish primary issues from downstream effects. |
+| `auditar_silver` | Checks the integrity of the Silver execution before publication. |
+| `publicar_gold` | Publishes the verified execution as a star schema with dimensions and fact tables for reporting. |
+| `reconciliar_gold` | Checks Gold against Bronze and Silver using the same execution identifier. |
 
----
+Power BI imports Gold through a read-only SQL login. The dashboard compares recorded and recalculated totals, shows deviations and lets the reader trace individual findings. The semantic model and report can be generated from the code in [dashboard/](dashboard/).
 
-## Features
+## Public sample workbooks
 
-- Row classification by geometry (group, section, leaf item, total) instead of code prefixes.
-- **Independent recalculation** from primary inputs (quantity, unit price, measured quantity, previous accumulated), carried from one measurement to the next. A missing required input stays unknown and is never read as zero without evidence.
-- **Primary errors versus cascades**: a cascade links to its root causes and carries no financial impact.
-- Four classes: proven error, suspicion, legitimate exception and *depends on contract validation*.
-- Each finding exposes its location, original and expected formula, values, difference, causes, affected cells and review guidance, or states why an expected value cannot be determined.
-- A new or changed workbook never overwrites a published sequence: the DAG stops at discovery until a candidate database is reviewed.
+- [MED 01.xlsx](examples/measurements/MED%2001.xlsx) and [MED 02.xlsx](examples/measurements/MED%2002.xlsx) open normally in Excel. Descriptions use generic terms such as *Placa* and *Piso*. The copies retain the numerical values and formulas and omit identifying text, identifying graphics and document metadata.
+- The worksheets and workbook structure are password-protected against editing. Anyone can open the files and read their contents.
+- Private originals can be stored as AES-256-GCM files in the ignored `data/` folder. The reader authenticates and decrypts those files in memory. Credentials, keys, backups, derived exports and Power BI files containing imported data are local.
 
-### Results on MED 01 and MED 02
+## Run locally
 
-77 findings: 25 proven primary errors, 42 cascades, 8 suspicions and 2 legitimate exceptions. The 25 primary errors match an independent audit cell by cell, including their expected values. This measures agreement with that audit; it does not claim that every possible error was found. Owner review of the reconciliation is pending before the results are treated as final. Values and detailed outputs stay local.
-
----
-
-## Local Development
-
-Windows 11 with Python 3.14, SQL Server 2022 Express, ODBC Driver 18, WSL 2 and Power BI Desktop. Run from the project folder in PowerShell.
-
-### First-time setup
+The reference setup uses Python 3.14, SQL Server Express, ODBC Driver 18, an isolated Airflow environment on Linux or WSL 2, and Power BI Desktop. Airflow stores its orchestration metadata in PostgreSQL. SQL Server stores all three data layers.
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements-silver.txt
-# elevated PowerShell, once: SQL Server 2022 Express and ODBC Driver 18
-powershell -ExecutionPolicy Bypass -File database/setup/install_local_sqlserver.ps1
-.venv/Scripts/python.exe database/setup/install_silver.py     # local JDK and JDBC under .runtime/
-.venv/Scripts/python.exe scripts/dbadmin.py init-env          # creates .env.local with generated passwords
+.venv/Scripts/python.exe database/setup/install_silver.py
+.venv/Scripts/python.exe scripts/dbadmin.py init-env
 .venv/Scripts/python.exe scripts/dbadmin.py migrate
 .venv/Scripts/python.exe scripts/dbadmin.py provision
-.venv/Scripts/python.exe scripts/dbadmin.py check
-# Airflow, once
-wsl --install -d Ubuntu-24.04 --no-launch --web-download      # only if Ubuntu is absent
-wsl -d Ubuntu-24.04 -u root --exec bash ./airflow/install-ubuntu.sh
-wsl -d Ubuntu-24.04 -u databuild_airflow --exec bash ./airflow/install.sh
 ```
 
-`.env.example` documents the variable names. Credentials live only in `.env.local`.
+`requirements.txt` covers the core Python workflow. `requirements-silver.txt` includes it and adds PySpark and the SQL migration parser used by the test suite. The operating-system setup scripts are in [database/setup/](database/setup/) and [airflow/](airflow/).
 
-### Run the pipeline
+Database creation lives in `000_create_database.sql`. The remaining versioned SQL steps are grouped in [schema.sql](database/migrations/schema.sql), with the original checksums kept for existing installations.
 
-Copy `MED 01 *.xlsx` and `MED 02 *.xlsx` into `data/`, then either start Airflow and trigger `databuild_pipeline`:
+Use a separate demonstration database when importing the public copies into an existing installation. Point `DATABUILD_INPUT_DIR` at `examples/measurements` for the Airflow worker, using an absolute path in its operating system. In PowerShell you can test the public input reader directly.
 
 ```powershell
-airflow\start.bat     # API server, scheduler and DAG processor; opens http://localhost:8080
-airflow\stop.bat      # stops only the DataBuild Airflow services
+.venv/Scripts/python.exe scripts/ingest.py batch --pasta examples/measurements --dry-run --json
 ```
 
-or run the layers directly:
+With Airflow configured, run the `databuild_pipeline` DAG. The local Windows launcher opens `http://127.0.0.1:8080`.
+
+For private inputs, the default key path is `%LOCALAPPDATA%\DataBuild\measurement.key` on Windows and `~/.config/databuild/measurement.key` on Linux. To use a different path, set `DATABUILD_MEASUREMENT_KEY_FILE` outside the checkout. Keep a private backup of the key and the original names of the encrypted files.
+
+After Gold has been published, generate the Power BI project, open it in Power BI Desktop and refresh with the reporting login.
 
 ```powershell
-.venv/Scripts/python.exe scripts/orquestrar.py bronze
-.venv/Scripts/python.exe scripts/silver.py run --json
-.venv/Scripts/python.exe scripts/silver.py verify --json
-.venv/Scripts/python.exe scripts/gold.py run --json
-.venv/Scripts/python.exe scripts/gold.py verify --json
+.venv/Scripts/python.exe -m dashboard.build --name Gold
+Invoke-Item dashboard/local/Gold/DataBuild.pbip
 ```
 
-Re-running with the same files adds nothing. A local audit without a database is available through `scripts/audit.py audit --out <folder>`.
+Run `.venv/Scripts/python.exe -m unittest discover -s tests` to check the code. Tests that require private inputs or a configured database skip when the corresponding dependency is unavailable.
 
-### Power BI
+## Repository layout
 
-```powershell
-.venv/Scripts/python.exe -m dashboard.build --name Gold     # refuses to overwrite an existing project
-Invoke-Item dashboard/local/Gold/DataBuild.pbip             # then Refresh with the read-only reporting login
-.venv/Scripts/python.exe -m dashboard.reconcile --baseline --port <local model port>
-```
+| Path | Purpose |
+|---|---|
+| `scripts/` | Input protection, ingestion, recalculation, validation and publication |
+| `database/` | SQL Server schema, migrations, roles and setup |
+| `airflow/` | Orchestration, environment setup and local launchers |
+| `dashboard/` | Power BI report and semantic model generators and reconciliation |
+| `examples/measurements/` | Two readable, editing-protected sample workbooks |
+| `tests/` | Unit and integration tests |
 
-Pages: overview, financial analysis, findings, audit and decision, rule catalog and an occurrence detail. The financial page keeps the official totals recorded in the workbooks apart from the recalculated sum of the services (difference = official minus recalculated), for the period and for the last cut. The detail shows only one occurrence, chosen in a searchable single-select list or by drill-through from the findings register (the register carries the unique occurrence id); without a valid choice it shows only an instruction, and it states when the list and the clicked record disagree. Structural blanks (unit price and contracted quantity of group, lot and total rows) are shown as not applicable, not as pending data. For the self-signed local certificate, set `$env:PBI_SQL_TRUSTED_SERVERS = 'localhost'` before starting Desktop. Booked impact sums the difference of each primary cell; it is not the difference of the job grand total.
+The standalone audit command writes optional exports under `.runtime/auditoria/`.
 
-### Tests
-
-```powershell
-.venv/Scripts/python.exe -m unittest discover -s tests -v
-```
-
-SQL Server tests use synthetic data in disposable databases and skip when the server is unavailable.
-
----
-
-## License
-
-Proprietary. All rights reserved (see `LICENSE`). The repository is public for visibility only; the license is a deliberate exception to the academic MIT standard and the code is not open for reuse.
+See the [proprietary license](LICENSE).

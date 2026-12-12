@@ -310,7 +310,7 @@ class BancoSQLServer(unittest.TestCase):
         self.assertEqual(dbadmin.migrar(self.cfg, log=lambda *_: None), [])      # nada pendente
         antes = (self.um("SELECT COUNT(*) FROM gold.dim_data"), self.um("SELECT COUNT(*) FROM gold.dim_classe"))
         refeitas = dbadmin.migrar(self.cfg, reexecutar=True, log=lambda *_: None)
-        self.assertEqual(refeitas, [m.caminho.stem for m in migrations if m.reexecutavel])
+        self.assertEqual(refeitas, [m.codigo for m in migrations if m.reexecutavel])
         self.assertEqual(self.um("SELECT COUNT(*) FROM dbo.schema_migration WHERE versao = 10"), 1)
         self.assertEqual((self.um("SELECT COUNT(*) FROM gold.dim_data"), self.um("SELECT COUNT(*) FROM gold.dim_classe")), antes)
         self.assertEqual(self.um("SELECT COUNT(*) FROM dbo.schema_migration"), n)

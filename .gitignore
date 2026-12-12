@@ -5,7 +5,6 @@
 /presentation/
 # Power BI: versionar somente os autores do projeto, nunca saídas do Desktop.
 /dashboard/*
-!/dashboard/.gitkeep
 !/dashboard/build.py
 !/dashboard/model.py
 !/dashboard/report.py
@@ -23,9 +22,13 @@
 # anexos de extensão, fotos de campo e referências com dados pessoais
 reference/
 *.xlsx
+!/examples/measurements/MED 01.xlsx
+!/examples/measurements/MED 02.xlsx
 *.xlsm
 *.xls
 *.xlsb
+*.xlsx.enc
+*.key
 *.csv
 ~$*
 

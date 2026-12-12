@@ -12,7 +12,7 @@ from engine import Resultado
 _NIVEL = {"total": 0, "lote": 1, "secao": 2, "folha": 3}
 
 
-def tabelas(res: Resultado, nome_obra: str = "Construtora Horizontes") -> dict[str, list[dict]]:
+def tabelas(res: Resultado, nome_obra: str = "Obra de assentamento de piso") -> dict[str, list[dict]]:
     obra_id = res.medicoes[0].obra_id if res.medicoes else "OBRA-1"
     t: dict[str, list[dict]] = {k: [] for k in M.TABELAS}
     t["obras"].append({"obra_id": obra_id, "nome": nome_obra})

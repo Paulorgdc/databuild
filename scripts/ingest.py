@@ -1,7 +1,7 @@
 """Ingestão das medições Excel na camada Bronze do SQL Server (Etapa 04).
 
-    python scripts/ingest.py file <arquivo.xlsx>      # ingere um arquivo
-    python scripts/ingest.py batch [--pasta data]     # ingere todos os `MED *.xlsx` da pasta
+    python scripts/ingest.py file <arquivo.xlsx.enc>  # ingere um arquivo
+    python scripts/ingest.py batch [--pasta data]     # ingere as medições da pasta
     python scripts/ingest.py status                   # lotes, arquivos e totais armazenados
     python scripts/ingest.py log [--carga N]          # log de processamento
     python scripts/ingest.py verify [--pasta data]    # confere o banco contra os arquivos Excel
@@ -29,10 +29,10 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import openpyxl
 import pyodbc
 
 import build
+import measurements
 import db
 import export
 import reader as C
@@ -40,7 +40,7 @@ from engine import Resultado
 
 warnings.filterwarnings("ignore", message="Cannot parse header or footer")
 
-NOME_OBRA = "Construtora Horizontes"
+NOME_OBRA = "Obra de assentamento de piso"
 OBRA_ID = "OBRA-1"
 LOTE_CELULAS = 5000
 MODELO_VERSAO = "ingest-1"
@@ -147,10 +147,11 @@ def _celula(cel, cel_valor) -> tuple | None:
     return (cel.row, cel.column, cel.coordinate, formula, ref, texto, tipo, eh_formula, erro)
 
 
-def extrair_celulas(caminho: Path) -> list[AbaExtraida]:
+def extrair_celulas(caminho: Path, content: bytes | None = None) -> list[AbaExtraida]:
     """Lê todas as abas (fórmulas e valores armazenados) somente para leitura."""
-    wb = openpyxl.load_workbook(caminho)
-    wv = openpyxl.load_workbook(caminho, data_only=True)
+    if content is None:
+        content = measurements.read(caminho)
+    wb, wv = C.workbooks(content)
     abas: list[AbaExtraida] = []
     for i, ws in enumerate(wb.worksheets):
         wsv = wv[ws.title]
@@ -175,9 +176,9 @@ def _txt(v) -> str | None:
     return None if v is None else texto_valor(v)[0]
 
 
-def extrair_estruturado(caminho: Path) -> dict[str, list[dict]]:
+def extrair_estruturado(caminho: Path, content: bytes | None = None) -> dict[str, list[dict]]:
     """Tabelas estruturadas pelos módulos existentes, com a posição de origem (aba, linha, célula)."""
-    m = C.load(caminho)
+    m = C.load(caminho, content)
     med = build.construir(m, OBRA_ID)
     t = export.tabelas(Resultado([med], []), NOME_OBRA)
     t.pop("ocorrencias", None)          # achados da validação pertencem à Etapa 02/05, não à ingestão
@@ -196,8 +197,10 @@ def extrair_estruturado(caminho: Path) -> dict[str, list[dict]]:
 def extrair(caminho: Path | str, estruturado: bool = True) -> Extracao:
     p = Path(caminho)
     st = p.stat()
-    return Extracao(p, build.sha256(p), p.name, st.st_size, dt.datetime.fromtimestamp(st.st_mtime),
-                    C.label_of(p), extrair_celulas(p), extrair_estruturado(p) if estruturado else {})
+    content = measurements.read(p)
+    return Extracao(p, hashlib.sha256(content).hexdigest(), p.name, len(content),
+                    dt.datetime.fromtimestamp(st.st_mtime), C.label_of(p), extrair_celulas(p, content),
+                    extrair_estruturado(p, content) if estruturado else {})
 
 
 # ========================================================================= gravação
@@ -423,7 +426,7 @@ def verificar(cfg: db.Config | None = None, pasta: Path | None = None, log=print
     pasta = pasta or C.DATA
     locais = {}
     for p in C.med_files(pasta):
-        locais.setdefault(build.sha256(p), p)
+        locais.setdefault(measurements.sha256(p), p)
     div: list[str] = []
     relatorio: list[dict] = []
     with db.sessao("pipeline", cfg) as conn:
@@ -453,9 +456,10 @@ def verificar(cfg: db.Config | None = None, pasta: Path | None = None, log=print
             origem = locais.get(sha)
             if origem is not None:
                 confrontado = True
-                if build.sha256(origem) != sha:
+                conteudo = measurements.read(origem)
+                if hashlib.sha256(conteudo).hexdigest() != sha:
                     ruins.append("SHA-256 do arquivo mudou")
-                orig = extrair_celulas(origem)
+                orig = extrair_celulas(origem, conteudo)
                 if [x.nome for x in orig] != [x[2] for x in abas]:
                     ruins.append("abas do arquivo diferem das do banco")
                 for x in orig:
@@ -465,7 +469,7 @@ def verificar(cfg: db.Config | None = None, pasta: Path | None = None, log=print
                     errados = [c[2] for c in x.celulas if mapa.get((c[0], c[1])) != c]
                     if errados:
                         ruins.append(f"aba {x.nome!r}: {len(errados)} célula(s) divergem (ex.: {errados[:3]})")
-                est = extrair_estruturado(origem)
+                est = extrair_estruturado(origem, conteudo)
                 for nome_t, colunas in _COLS.items():
                     linhas = est.get(nome_t, [])
                     n_db = conn.execute(f"SELECT COUNT(*) FROM {_TABELA[nome_t]} WHERE arquivo_id = ?", aid).fetchone()[0]
@@ -557,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd in ("file", "batch"):
             arquivos = [a.arquivo] if a.cmd == "file" else C.med_files(a.pasta)
             if a.cmd == "batch" and not arquivos:
-                print(f"nenhum arquivo 'MED *.xlsx' em {a.pasta}", file=sys.stderr)
+                print("Nenhuma medição disponível na pasta de entrada.", file=sys.stderr)
                 return 2
             if a.cmd == "file" and not a.arquivo.is_file():
                 print(f"arquivo não encontrado: {a.arquivo}", file=sys.stderr)

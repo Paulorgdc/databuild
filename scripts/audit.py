@@ -3,8 +3,8 @@
   python scripts/audit.py audit [ARQUIVO.xlsx ...] [--data DIR] [--out DIR] [--format csv,json]
   python scripts/audit.py catalog [--out ARQUIVO.json]
 
-Sem arquivos, `audit` usa data/MED *.xlsx. As planilhas são abertas somente para leitura.
-Saídas ficam em outputs/auditoria/ (ignorado pelo Git).
+Sem arquivos, `audit` descobre as medições em data/. As planilhas são abertas somente para leitura.
+Saídas opcionais ficam em .runtime/auditoria/ (ignorado pelo Git).
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import catalog
+import measurements
 import reader as C
 
 SAIDA = C.OUT / "auditoria"
@@ -27,9 +28,13 @@ def cmd_audit(a) -> int:
     else:
         paths = C.med_files(Path(a.data) if a.data else None)
     if not paths:
-        print("nenhuma planilha encontrada (esperado: data/MED *.xlsx)", file=sys.stderr)
+        print("Nenhuma medição disponível na pasta de entrada.", file=sys.stderr)
         return 2
-    res = engine.audit_batch(paths)
+    try:
+        res = engine.audit_batch(paths)
+    except measurements.MeasurementError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     out = Path(a.out) if a.out else SAIDA
     export.exportar(res, out, tuple(x.strip() for x in a.format.split(",")))
     r = export.resumo(res)

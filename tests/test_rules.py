@@ -217,15 +217,15 @@ MEDS = C.med_files()
 class MutationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = Path(tempfile.mkdtemp(prefix="databuild_"))
         cls.src = MEDS[-1]
         cls.m0 = C.load(cls.src)
         cls.kind, cls.leaves_of, cls.sections_of, cls.lotes = D.classify_rows(cls.m0)
-        wb = C.openpyxl.load_workbook(cls.src)
-        base = cls.tmp / "baseline.xlsx"
-        wb.save(base)
+        from io import BytesIO
+        wb = C.openpyxl.load_workbook(BytesIO(C.measurements.read(cls.src)))
+        content = BytesIO()
+        wb.save(content)
         wb.close()
-        m_base = C.load(base)
+        m_base = C.load(Path("baseline.xlsx"), content.getvalue())
         cls.base_keys = {(f.regra, f.celula) for f in D.run_all(m_base)[0]}
         m_base.wb.close()
         m_base.wv.close()
@@ -234,23 +234,23 @@ class MutationTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.m0.wb.close()
         cls.m0.wv.close()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def _mutate(self, name, fn):
-        wb = C.openpyxl.load_workbook(self.src)
+        from io import BytesIO
+        wb = C.openpyxl.load_workbook(BytesIO(C.measurements.read(self.src)))
         ws = wb[C.MAIN_SHEET]
         rng = random.Random(20261124)
         target = fn(ws, self.m0, self.kind, self.leaves_of, self.sections_of, rng)
-        out = self.tmp / f"{name}.xlsx"
+        out = BytesIO()
         wb.save(out)
         wb.close()
-        return out, target
+        return (Path(f"{name}.xlsx"), out.getvalue()), target
 
     def _baseline_keys(self):
         return self.base_keys
 
     def _new(self, path, regra, celula, base):
-        m = C.load(path)
+        m = C.load(*path)
         try:
             keys = {(f.regra, f.celula) for f in D.run_all(m)[0]}
         finally:

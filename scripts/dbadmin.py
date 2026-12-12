@@ -1,7 +1,7 @@
 """Administração do banco `databuild`: migrations versionadas, logins, verificação (Etapa 03).
 
     python scripts/dbadmin.py init-env     # cria .env.local com senhas geradas (nunca sobrescreve)
-    python scripts/dbadmin.py migrate      # aplica database/migrations/*.sql pendentes (idempotente)
+    python scripts/dbadmin.py migrate      # aplica as migrações pendentes (idempotente)
     python scripts/dbadmin.py provision    # cria/atualiza os logins pipeline e powerbi (senhas do ambiente)
     python scripts/dbadmin.py check        # testa conexões, schemas, integridade e permissões por papel
     python scripts/dbadmin.py status       # lista migrations aplicadas
@@ -28,6 +28,7 @@ PREFIXO_TESTE = "databuild_test_"
 PAPEIS_BANCO = {"pipeline": "rl_databuild_pipeline", "powerbi": "rl_databuild_powerbi_reader"}
 _GO = re.compile(r"^\s*GO\s*(?:--.*)?$", re.IGNORECASE | re.MULTILINE)
 _NOME_ARQUIVO = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
+_MARCADOR = re.compile(r"^-- databuild migration: (\d{3})_([a-z0-9_]+)\n", re.MULTILINE)
 # A migration 010 contém alterações estruturais de aplicação única e seu checksum já é imutável.
 _APLICACAO_UNICA = {"010_silver_processamento"}
 
@@ -36,25 +37,39 @@ _APLICACAO_UNICA = {"010_silver_processamento"}
 class Migration:
     versao: int
     nome: str
-    caminho: Path
     sql: str
     checksum: str
 
     @property
+    def codigo(self) -> str:
+        return f"{self.versao:03d}_{self.nome}"
+
+    @property
     def reexecutavel(self) -> bool:
-        return self.caminho.stem not in _APLICACAO_UNICA
+        return self.codigo not in _APLICACAO_UNICA
 
 
 def listar_migrations(pasta: Path = MIGRATIONS) -> list[Migration]:
+    def criar(m, sql: str) -> Migration:
+        return Migration(int(m.group(1)), m.group(2), sql, hashlib.sha256(sql.encode("utf-8")).hexdigest())
+
     saida: list[Migration] = []
     for p in sorted(pasta.glob("*.sql")):
+        texto = p.read_text(encoding="utf-8")
+        if p.name == "schema.sql":
+            marcadores = list(_MARCADOR.finditer(texto))
+            if not marcadores or marcadores[0].start() != 0:
+                raise ValueError("schema.sql deve começar com um marcador de migration")
+            limites = [m.start() for m in marcadores[1:]] + [len(texto)]
+            saida.extend(criar(m, texto[m.end():limite]) for m, limite in zip(marcadores, limites))
+            continue
         m = _NOME_ARQUIVO.match(p.name)
         if not m:
             raise ValueError(f"nome de migration inválido: {p.name} (esperado NNN_nome_em_minusculas.sql)")
-        texto = p.read_text(encoding="utf-8")
-        saida.append(Migration(int(m.group(1)), m.group(2), p, texto, hashlib.sha256(texto.encode("utf-8")).hexdigest()))
+        saida.append(criar(m, texto))
+    saida.sort(key=lambda m: m.versao)
     versoes = [m.versao for m in saida]
-    if versoes != list(range(len(versoes))):
+    if not versoes or versoes != list(range(len(versoes))):
         raise ValueError(f"migrations devem ser numeradas sem lacunas a partir de 000: {versoes}")
     return saida
 
@@ -119,7 +134,7 @@ def migrar(cfg: db.Config | None = None, reexecutar: bool = False, log=print) ->
             cur.execute("INSERT INTO dbo.schema_migration (versao, nome, checksum_sha256) VALUES (?, ?, ?)",
                         m.versao, m.nome, m.checksum)
             conn.commit()
-            executadas.append(f"{m.versao:03d}_{m.nome}")
+            executadas.append(m.codigo)
     return executadas
 
 

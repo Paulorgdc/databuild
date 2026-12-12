@@ -472,7 +472,8 @@ class IntegrationTests(unittest.TestCase):
     def test_escopo_duas_medicoes_e_originais_intactos(self):
         self.assertEqual([m.id for m in self.res.medicoes], ["MED 01", "MED 02"])
         self.assertEqual(self.antes, {p: sha(p) for p in MEDS})
-        self.assertEqual({m.arquivo_sha256 for m in self.res.medicoes}, set(self.antes.values()))
+        self.assertEqual({m.arquivo_sha256 for m in self.res.medicoes},
+                         {C.measurements.sha256(p) for p in MEDS})
 
     def test_percentuais_primarios_tem_esperado_sem_impacto(self):
         alvo = [o for o in self.res.ocorrencias
@@ -620,7 +621,7 @@ class MutationEngineTests(unittest.TestCase):
         self.assertIn(("item_incluido_entre_medicoes", novo.codigo), r)
 
     def test_mutacoes_nao_alteram_originais(self):
-        self.assertEqual(sha(MEDS[0]), self.meds[0].arquivo_sha256)
+        self.assertEqual(C.measurements.sha256(MEDS[0]), self.meds[0].arquivo_sha256)
 
 
 if __name__ == "__main__":

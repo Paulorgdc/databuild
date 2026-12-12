@@ -185,10 +185,9 @@ class ExtracaoEstatica(unittest.TestCase):
         texto = (ROOT / "scripts" / "ingest.py").read_text(encoding="utf-8")
         self.assertNotRegex(texto, r"PASSWORD\s*=\s*['\"][^'\"]+['\"]")
         self.assertNotRegex(texto, r"R\$\s*\d")
-        self.assertEqual(ingest.NOME_OBRA, "Construtora Horizontes")
+        self.assertEqual(ingest.NOME_OBRA, "Obra de assentamento de piso")
 
-    @unittest.skipUnless(list(reader.DATA.glob("MED *.xlsx")) if reader.DATA.exists() else False,
-                         "medições reais ausentes")
+    @unittest.skipUnless(reader.med_files(), "medições reais ausentes")
     def test_originais_reais_intactos_apos_extracao(self):
         arqs = reader.med_files()
         antes = {p: sha(p) for p in arqs}
